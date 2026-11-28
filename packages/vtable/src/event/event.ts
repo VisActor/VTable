@@ -1763,7 +1763,15 @@ export class EventManager {
 
   private decodeHTMLCellValue(cellHTML: string): string {
     const template = document.createElement('template');
-    template.innerHTML = cellHTML.replace(/<br\b[^>]*>(?:\r\n|\r|\n)?/gim, '\n').replace(/&nbsp;/gi, ' ');
+    // Raw line endings in clipboard HTML are formatting whitespace; only <br> adds a line break.
+    template.innerHTML = cellHTML
+      .replace(/(<br\b[^>]*>)(?:[ \t]*[\r\n][ \t\r\n]*)?|[ \t\r\n]+/gi, (match, breakTag) => {
+        if (breakTag) {
+          return '\n';
+        }
+        return /[\r\n]/.test(match) ? ' ' : match;
+      })
+      .replace(/&nbsp;/gi, ' ');
     return template.content.textContent ?? '';
   }
 
