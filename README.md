@@ -137,6 +137,16 @@ const tableInstance = new VTable.ListTable(option);
 
 [More demos and detailed tutorials](https://visactor.io/vtable)
 
+## VTable Skill for AI Agents
+
+The [VTable Development Assistant](./skills/vtable-development-assistant) provides references for ListTable, PivotTable, and PivotChart, plus guidance on interactions and troubleshooting.
+
+```bash
+npx skills add VisActor/VTable --skill vtable-development-assistant
+```
+
+After installation, ask Codex or Claude Code to use `vtable-development-assistant` for your VTable question.
+
 # ⌨️ Development
 
 First of all, please install [@microsoft/rush](https://rushjs.io/pages/intro/get_started/)
