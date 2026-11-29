@@ -136,6 +136,16 @@ const tableInstance = new VTable.ListTable(option);
 
 [更多 demo 和详细教程](https://visactor.io/vtable)
 
+## 给 AI Agent 使用的 VTable Skill
+
+[VTable Development Assistant](./skills/vtable-development-assistant) 提供明细表、透视表和透视图的参考资料，以及交互配置和问题排查指南。
+
+```bash
+npx skills add VisActor/VTable --skill vtable-development-assistant
+```
+
+安装后，可在 Codex 或 Claude Code 中指定 `vtable-development-assistant`，再提出具体的 VTable 问题。
+
 # ⌨️ 开发
 
 首先，全局安装 [@microsoft/rush](https://rushjs.io/pages/intro/get_started/)
