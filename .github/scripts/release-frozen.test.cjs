@@ -5,13 +5,13 @@ const { execFileSync } = require('node:child_process');
 const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { basename, join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { releaseContext, applyReleaseNotes, prepare, verify, publishPackages, finalize } = require('./release-frozen.cjs');
+const { releaseContext, applyReleaseNotes, prepare, verify, publishPackages, finalize, main } = require('./release-frozen.cjs');
 const expected = require('./release-packages.json');
 
 const repo='VisActor/VTable';
 const integrity=bytes=>'sha512-'+createHash('sha512').update(bytes).digest('base64');
 
-function fixture(t, version) {
+function sourceFixture(t, version) {
   const dir=mkdtempSync(join(tmpdir(),'release-frozen-test-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const root=join(dir,'source'),out=join(dir,'artifacts'), pack=join(dir,'pack');
@@ -33,10 +33,25 @@ function fixture(t, version) {
   run('git',['add','.']);
   run('git',['commit','-m','original']);
   const sourceSha=run('git',['rev-parse','HEAD']).trim();
-  writeFileSync(join(root,'version'),version+'\n');
+  const bump=()=>writeFileSync(join(root,'version'),version+'\n');
+  const packRelease=(command,args,options)=>{
+    if(command!=='pnpm')return run(command,args,options);
+    const pkg=expected.find(package=>join(root,package.folder)===options.cwd);
+    assert(pkg);
+    writeFileSync(join(pack,'package/package.json'),JSON.stringify({name:pkg.name,version}));
+    run('tar',['-czf',join(out,pkg.name.slice(1).replace('/','-')+'-'+version+'.tgz'),'-C',pack,'package/package.json']);
+  };
   const type=version.includes('-alpha.')?'pre-release':'release';
   const ref='refs/heads/'+type+'/'+version;
-  const context=releaseContext({GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:'push',GITHUB_REF:ref,GITHUB_SHA:sourceSha,GITHUB_RUN_ID:'77',RELEASE_ARTIFACT_DIR:out});
+  const env={GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:'push',GITHUB_REF:ref,GITHUB_SHA:sourceSha,
+    GITHUB_RUN_ID:'77',GITHUB_RUN_ATTEMPT:'1',RELEASE_ARTIFACT_DIR:out};
+  return {dir,root,out,run,env,sourceSha,bump,packRelease};
+}
+
+function fixture(t,version) {
+  const {root,out,run,env,sourceSha,bump,packRelease}=sourceFixture(t,version);
+  const context=releaseContext(env);
+  bump();
   if(context.tag==='latest'){
     const sections={en:'# v'+version+'\n\n- Preserve SVG labels',zh:'# v'+version+'\n\n- 保留 SVG 标签'};
     const sha256=Object.fromEntries(Object.entries(sections).map(([lang,body])=>[lang,createHash('sha256').update(body).digest('hex')]));
@@ -64,15 +79,102 @@ function fixture(t, version) {
       assert.equal(generated.split('\n\n# v1.26.8')[0],sections[lang]);
     }
   }
-  prepare(context,out,(command,args,options)=>{
-    if(command!=='pnpm')return run(command,args,options);
-    const pkg=expected.find(package=>join(root,package.folder)===options.cwd);
-    assert(pkg);
-    writeFileSync(join(pack,'package/package.json'),JSON.stringify({name:pkg.name,version}));
-    run('tar',['-czf',join(out,pkg.name.slice(1).replace('/','-')+'-'+version+'.tgz'),'-C',pack,'package/package.json']);
-  },root);
+  prepare(context,out,packRelease,root);
   return {out,run,root,context,manifest:verify(context,out,run)};
 }
+
+// 人工入口用真实 Git 记录构造 push 和日志父提交，npm 与环境审批用回执替身。
+function manualFixture(t,{extra=false,badDigest=false,stale=false,omit=false}={}) {
+  const version='1.26.9';
+  const {dir,root,out,run,env,sourceSha,bump,packRelease}=sourceFixture(t,version);
+  const file='.github/release-notes/'+version+'.json';
+  const sections={en:'# v'+version+'\n\n- Preserve SVG labels',zh:'# v'+version+'\n\n- 保留 SVG 标签'};
+  const sha256=Object.fromEntries(Object.entries(sections).map(([lang,text])=>[lang,createHash('sha256').update(text).digest('hex')]));
+  const notes={schema:1,repository:repo,sourceSha:stale?'a'.repeat(40):sourceSha,version,sections,
+    sha256:badDigest?{...sha256,en:'0'.repeat(64)}:sha256};
+  const raw=JSON.stringify(notes)+'\n';
+  if(!omit){
+    mkdirSync(join(root,'.github/release-notes'),{recursive:true});
+    writeFileSync(join(root,file),raw);
+    if(extra)bump();
+    run('git',['add','.']);
+    run('git',['commit','-m','Reviewed manual notes']);
+  }
+  Object.assign(env,{GITHUB_SHA:run('git',['rev-parse','HEAD']).trim(),GITHUB_ACTOR:'maintainer',GITHUB_EVENT_PATH:join(dir,'push.json')});
+  const event={ref:env.GITHUB_REF,after:env.GITHUB_SHA,created:true,repository:{full_name:repo},sender:{login:'maintainer',type:'User'}};
+  writeFileSync(env.GITHUB_EVENT_PATH,JSON.stringify(event));
+  const invoke=(phase,options={})=>main({phase,root,execute:packRelease,...options,env:{...env,...options.env}});
+  return {root,out,run,env,event,invoke,bump,file,sections,sha256,raw};
+}
+
+test('人工正式版从冻结日志生成原包，恢复只发布缺包并回读相同双语摘要',async t=>{
+  const {root,out,run,env,invoke,bump,file,sections,sha256,raw}=manualFixture(t);
+  await invoke('notes');
+  for (const [lang,section] of Object.entries(sections))
+    assert.equal(readFileSync(join(root,'docs/assets/changelog',lang,'release.md'),'utf8').split('\n\n# v1.26.8')[0],section);
+  assert.equal(run('git',['status','--short','--',file]).trim(),'D '+file);
+  bump();
+  await invoke('prepare');
+  const manifest=JSON.parse(readFileSync(join(out,'manifest.json'),'utf8'));
+  assert.deepEqual(manifest.changelog,{source:'manual',inputDigest:createHash('sha256').update(raw).digest('hex'),sha256});
+  assert.equal(manifest.sourceSha,env.GITHUB_SHA);
+  assert.equal(manifest.packages.length,11);
+  assert.equal(run('git',['ls-tree',manifest.releaseSha,'--',file]),'');
+  const mirror=registry(manifest,manifest.packages.slice(0,10),false);
+  const apply=(command,args,options)=>command==='npm'?mirror.publish(command,args):run(command,args,options);
+  const recovery={GITHUB_RUN_ATTEMPT:'2',GITHUB_TRIGGERING_ACTOR:'operator',GH_TOKEN:'fixture'};
+  const fetchAPI=url=>String(url).endsWith('/approvals')?Response.json([{state:'approved',user:{login:'reviewer'},
+    environments:[{id:27713480379,name:'vtable-release-recovery'}]}]):mirror.fetchAPI(url);
+  await assert.rejects(()=>invoke('notes',{env:recovery}),/恢复 attempt/);
+  await assert.rejects(()=>invoke('prepare',{env:recovery}),/不能重建/);
+  await invoke('publish',{env:recovery,execute:apply,fetchAPI});
+  assert.deepEqual(mirror.calls,[manifest.packages.at(-1).name]);
+  const changed={...manifest,changelog:{...manifest.changelog,inputDigest:'0'.repeat(64)}};
+  writeFileSync(join(out,'manifest.json'),JSON.stringify(changed));
+  await assert.rejects(()=>invoke('publish',{env:recovery,execute:apply,fetchAPI}),/冻结双语日志不符/);
+  assert.equal(mirror.calls.length,1);
+});
+
+test('人工日志缺失、源提交变化、夹带源码和摘要篡改均在发包前拦截',async t=>{
+  for(const [input,error] of [[{omit:true},/缺少人工发布双语日志/],[{stale:true},/直接基于/],
+    [{extra:true},/只新增日志/],[{badDigest:true},/摘要无效/]]){
+    const {invoke}=manualFixture(t,input);
+    await assert.rejects(()=>invoke('notes'),error);
+  }
+});
+
+test('未授权的 Bot 身份被拒，发布 App 缺少受保护输入时不会使用人工文件',async t=>{
+  const {root,run,env,event,invoke}=manualFixture(t);
+  writeFileSync(env.GITHUB_EVENT_PATH,JSON.stringify({...event,created:false}));
+  await assert.rejects(()=>invoke('notes'),/必须创建新发版分支/);
+  writeFileSync(env.GITHUB_EVENT_PATH,JSON.stringify({...event,sender:{login:'other[bot]',type:'Bot'}}));
+  await assert.rejects(()=>invoke('notes',{env:{GITHUB_ACTOR:'other[bot]'}}),/人工发布身份/);
+  run('git',['remote','add','origin',root]);
+  const execute=(command,args,options)=>command==='gh'?JSON.stringify(['creation','update','deletion'].map(type=>({type}))):run(command,args,options);
+  await assert.rejects(()=>invoke('notes',{env:{GITHUB_ACTOR:'release-alpha-app[bot]'},execute}),/find remote ref/);
+});
+
+test('人工与 Bot 争用同一版本时，后到的一方无法推进发布分支或留下日志引用',t=>{
+  const {root,run,raw,env}=manualFixture(t);
+  const repoPath=join(root,'../remote.git');
+  run('git',['init','--bare','--quiet',repoPath]);
+  run('git',['remote','add','origin',repoPath]);
+  const humanSha=env.GITHUB_SHA,botSha=run('git',['rev-parse','HEAD^']).trim();
+  const blob=run('git',['hash-object','-w','--stdin'],{input:raw}).trim();
+  const tree=run('git',['mktree'],{input:'100644 blob '+blob+'\trelease-notes.json\n'}).trim();
+  const noteSha=run('git',['commit-tree',tree,'-p',botSha,'-m','Bot notes']).trim();
+  const noteRef='refs/heads/bot-release-notes/1.26.9-'+botSha, humanRef=env.GITHUB_REF;
+  const human=['push','--force-with-lease='+humanRef+':','origin',humanSha+':'+humanRef];
+  const bot=['push','--atomic','--force-with-lease='+humanRef+':','--force-with-lease='+noteRef+':',
+    'origin',botSha+':'+humanRef,noteSha+':'+noteRef];
+  run('git',human);
+  assert.throws(()=>run('git',bot),/stale info/);
+  assert.equal(run('git',['ls-remote','--refs','origin',noteRef]),'');
+  run('git',['push','origin',':'+humanRef]);
+  run('git',bot);
+  assert.throws(()=>run('git',human),/stale info/);
+  assert.equal(run('git',['ls-remote','--refs','origin',humanRef]).trim(),botSha+'\t'+humanRef);
+});
 
 // 模拟 registry，以冻结包为准线来记录每次实际提交。
 function registry(manifest, preexisting, loseReply=true) {
