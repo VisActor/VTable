@@ -45,6 +45,13 @@ jobs:
           cache: 'npm'
           cache-dependency-path: './common/config/rush/pnpm-lock.yaml'
 
+      - name: Apply frozen bilingual release notes
+        if: startsWith(github.ref_name, 'release/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ARTIFACT_DIR: ${{ runner.temp }}/vtable-release
+        run: node .github/scripts/release-frozen.cjs notes
+
       - name: Update npm
         # Alpha 和正式版在独立作业发包，旧发布路径仍在本作业直接使用 npm。
         if: ${{ !(startsWith(github.ref_name, 'release/') || (startsWith(github.ref_name, 'pre-release/') && contains(github.ref_name, '-alpha.'))) }}
@@ -143,13 +150,6 @@ jobs:
         with:
           release_version: ${{ steps.semver_release.outputs.full }}
           write_next_bump: true
-
-      - name: Apply frozen bilingual release notes
-        if: startsWith(github.ref_name, 'release/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_ARTIFACT_DIR: ${{ runner.temp }}/vtable-release
-        run: node .github/scripts/release-frozen.cjs notes
 
       - name: Reset version-policy base version (release)
         if: startsWith(github.ref_name, 'release/')

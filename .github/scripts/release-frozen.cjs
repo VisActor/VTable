@@ -1,6 +1,6 @@
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
-const { mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { isAbsolute, join } = require('node:path');
 const expected = require('./release-packages.json');
 
@@ -15,6 +15,8 @@ const sha256 = content => createHash('sha256').update(content).digest('hex');
 const digestPattern = /^[a-f0-9]{64}$/;
 const noteLanguages = ['en','zh'];
 const notePath = lang => 'docs/assets/changelog/'+lang+'/release.md';
+const releaseApp = 'release-alpha-app[bot]';
+const manualNotesPath = version => '.github/release-notes/'+version+'.json';
 
 // 站点和 CI 按同一规范核对置顶版本小节，历史正文不纳入本次摘要。
 function releaseSection(markdown,version) {
@@ -29,7 +31,7 @@ function releaseSection(markdown,version) {
 // 仅读受保护引用的单个 JSON 文件，不检出或执行该引用中的内容。
 function applyReleaseNotes(context,out,run,root,actor) {
   const {sourceSha,version,tag}=context;
-  if(tag!=='latest'||actor!=='release-alpha-app[bot]'||run('git',['rev-parse','HEAD']).trim()!==sourceSha)
+  if(tag!=='latest'||actor!==releaseApp||run('git',['rev-parse','HEAD']).trim()!==sourceSha)
     throw new Error('发布日志来源或发布 App 不符');
   const branch='bot-release-notes/'+version+'-'+sourceSha;
   const rules=JSON.parse(run('gh',['api','repos/'+repository+'/rules/branches/'+encodeURIComponent(branch)]));
@@ -42,11 +44,63 @@ function applyReleaseNotes(context,out,run,root,actor) {
   if(parents.length!==1||parents[0]!=='parent '+sourceSha||!/^100644 blob [a-f0-9]{40}\trelease-notes\.json$/.test(tree))
     throw new Error('双语日志引用与冻结源提交不符');
   const notes=JSON.parse(run('git',['show',notesCommit+':release-notes.json'],{maxBuffer:256*1024}));
-  const {jobDigest,sha256:digests,sections}=notes;
-  if(notes.schema!==1||notes.repository!==repository||notes.sourceSha!==sourceSha||notes.version!==version||
-    !digestPattern.test(jobDigest??'')||!noteLanguages.every(lang=>typeof sections?.[lang]==='string'&&
-      Buffer.byteLength(sections[lang])<=65536&&releaseSection(sections[lang],version)===sections[lang]&&
-      sha256(sections[lang])===digests?.[lang]))throw new Error('冻结双语日志或摘要无效');
+  validateNotes(notes,version);
+  if(notes.sourceSha!==sourceSha||!digestPattern.test(notes.jobDigest??''))
+    throw new Error('冻结双语日志或摘要无效');
+  writeReleaseNotes(notes.sections,{jobDigest:notes.jobDigest,sha256:notes.sha256},version,out,root);
+}
+
+// 人工和 Bot 输入都必须提供完整的规范化双语小节和对应摘要。
+function validateNotes(notes,version) {
+  if(notes?.schema!==1||notes.repository!==repository||notes.version!==version||
+    !noteLanguages.every(lang=>typeof notes.sections?.[lang]==='string'&&
+      Buffer.byteLength(notes.sections[lang])<=65536&&releaseSection(notes.sections[lang],version)===notes.sections[lang]&&
+      sha256(notes.sections[lang])===notes.sha256?.[lang]))throw new Error('冻结双语日志或摘要无效');
+}
+
+// 重跑使用原始 push 身份。App 输入失败时继续阻断该 App 发布。
+function releaseNotesMode(context,env) {
+  if(context.tag!=='latest')return;
+  if(env.GITHUB_ACTOR===releaseApp)return 'bot';
+  if(!isAbsolute(env.GITHUB_EVENT_PATH??''))throw new Error('缺少人工发布的原始 GitHub push 事件');
+  const event=readJSON(env.GITHUB_EVENT_PATH);
+  if(event.repository?.full_name!==repository||event.ref!==context.ref||event.after!==context.sourceSha||
+    event.sender?.type!=='User'||!env.GITHUB_ACTOR||event.sender.login!==env.GITHUB_ACTOR)
+    throw new Error('人工发布身份或原始 push 不符');
+  if(event.created!==true)throw new Error('人工正式发布必须创建新发版分支');
+  return 'manual';
+}
+
+// 人工日志始终读原 push 提交，收据摘要还绑定该 JSON 的原始字节。
+function readManualNotes(context,run) {
+  const {sourceSha,version}=context;
+  const file=manualNotesPath(version);
+  const entry=run('git',['ls-tree',sourceSha,'--',file]).trim();
+  if(!/^100644 blob [a-f0-9]{40}\t/.test(entry)||entry.split('\t')[1]!==file)
+    throw new Error('缺少人工发布双语日志 '+file);
+  const raw=run('git',['show',sourceSha+':'+file],{maxBuffer:256*1024});
+  const notes=JSON.parse(raw);
+  validateNotes(notes,version);
+  if(!sha.test(notes.sourceSha??'')||Object.hasOwn(notes,'jobDigest'))
+    throw new Error('人工发布日志的源提交或来源无效');
+  return {notes,proof:{source:'manual',inputDigest:sha256(raw),sha256:notes.sha256}};
+}
+
+// 只接受冻结源提交上紧接的日志提交，确保审阅后没有夹带任何源码变化。
+function applyManualNotes(context,out,run,root) {
+  const {sourceSha,version}=context;
+  const {notes,proof}=readManualNotes(context,run);
+  const file=manualNotesPath(version);
+  if(run('git',['rev-parse','HEAD']).trim()!==sourceSha||
+    run('git',['rev-list','--parents','-n','1',sourceSha]).trim()!==sourceSha+' '+notes.sourceSha||
+    run('git',['diff-tree','--no-commit-id','--name-status','--no-renames','-r',notes.sourceSha,sourceSha]).trim()!=='A\t'+file)
+    throw new Error('人工发布日志提交必须只新增日志，且直接基于 Codex 审阅的提交');
+  writeReleaseNotes(notes.sections,proof,version,out,root);
+  rmSync(join(root,file));
+}
+
+// 两条路径只替换当前版本小节，历史正文和首份冻结收据供后续共用。
+function writeReleaseNotes(sections,proof,version,out,root) {
   for(const lang of noteLanguages){
     const file=join(root,notePath(lang));
     let history=readFileSync(file,'utf8');
@@ -57,13 +111,17 @@ function applyReleaseNotes(context,out,run,root,actor) {
     writeFileSync(file,sections[lang]+'\n'+(history?'\n'+history:''));
   }
   mkdirSync(out,{recursive:true,mode:0o700});
-  writeFileSync(join(out,'release-notes-proof.json'),JSON.stringify({jobDigest,sha256:digests}),{mode:0o600});
+  writeFileSync(join(out,'release-notes-proof.json'),JSON.stringify(proof),{mode:0o600});
 }
 
 // 从工作区或 bundle 的冻结提交回读两份小节，再允许写 npm 或收尾。
-function verifyNotes(changelog,version,read) {
-  if(!digestPattern.test(changelog?.jobDigest??'')||!noteLanguages.every(lang=>
-    digestPattern.test(changelog.sha256?.[lang]??'')&&sha256(releaseSection(read(notePath(lang)),version))===changelog.sha256[lang]))
+function verifyNotes(changelog,version,read,manual) {
+  const trustedSource=manual
+    ? changelog?.source==='manual'&&changelog.inputDigest===manual.inputDigest&&!Object.hasOwn(changelog,'jobDigest')
+    : changelog?.source===undefined&&digestPattern.test(changelog?.jobDigest??'');
+  if(!trustedSource||!noteLanguages.every(lang=>digestPattern.test(changelog.sha256?.[lang]??'')&&
+    (!manual||changelog.sha256[lang]===manual.sha256[lang])&&
+    sha256(releaseSection(read(notePath(lang)),version))===changelog.sha256[lang]))
     throw new Error('发版提交与冻结双语日志不符');
 }
 
@@ -95,11 +153,12 @@ function packageEvidence(out, pkg, version, run) {
 }
 
 // 在首次 attempt 生成唯一发版提交和原始包。收尾从 bundle 恢复该提交。
-function prepare(context, out, run, root) {
+function prepare(context, out, run, root, mode) {
   const {sourceSha,version,tag}=context;
   if (run('git',['rev-parse','HEAD']).trim()!==sourceSha)throw new Error('准备提交的父提交不符');
   const changelog=tag==='latest'&&readJSON(join(out,'release-notes-proof.json'));
-  if(changelog)verifyNotes(changelog,version,path=>readFileSync(join(root,path),'utf8'));
+  if(changelog)verifyNotes(changelog,version,path=>readFileSync(join(root,path),'utf8'),
+    mode==='manual'?readManualNotes(context,run).proof:undefined);
   const projects=readJSON(join(root,'rush.json')).projects.filter(pkg=>pkg.shouldPublish)
     .map(pkg=>({name:pkg.packageName,folder:pkg.projectFolder})).sort((a,b)=>a.name.localeCompare(b.name));
   if (JSON.stringify(projects)!==JSON.stringify(expected))throw new Error('Rush 发布包全集不符');
@@ -117,7 +176,7 @@ function prepare(context, out, run, root) {
 }
 
 // 重跑只读取首次准备产物，完整比对所有包和发版提交。
-function verify(context, out, run) {
+function verify(context, out, run, mode) {
   const manifest=readJSON(join(out,'manifest.json'));
   if(Object.entries(context).some(([key,value])=>manifest[key]!==value)||!sha.test(manifest.releaseSha)||
     manifest.releaseSha===context.sourceSha)throw new Error('原发布清单绑定不符');
@@ -131,7 +190,8 @@ function verify(context, out, run) {
     run('git',['rev-list','--parents','-n','1',manifest.releaseSha]).trim()!==manifest.releaseSha+' '+context.sourceSha)
     throw new Error('原发版提交来源不符');
   if(context.tag==='latest')verifyNotes(manifest.changelog,context.version,
-    path=>run('git',['show',manifest.releaseSha+':'+path]));
+    path=>run('git',['show',manifest.releaseSha+':'+path]),
+    mode==='manual'?readManualNotes(context,run).proof:undefined);
   return manifest;
 }
 
@@ -291,20 +351,22 @@ async function verifyRecovery(env,fetchAPI) {
 async function main({phase=process.argv[2],env=process.env,root=process.cwd(),execute=execFileSync,fetchAPI=fetch}={}){
   const context=releaseContext(env),out=env.RELEASE_ARTIFACT_DIR;
   const run=(command,args,options={})=>execute(command,args,{cwd:root,encoding:'utf8',stdio:'pipe',...options});
+  const mode=releaseNotesMode(context,env);
   if(phase==='notes'){
     if(env.GITHUB_RUN_ATTEMPT!=='1')throw new Error('恢复 attempt 不重新生成日志');
+    if(mode==='manual')return applyManualNotes(context,out,run,root);
     return applyReleaseNotes(context,out,run,root,env.GITHUB_ACTOR);
   }
   if(phase==='prepare'){
     if(env.GITHUB_RUN_ATTEMPT!=='1')throw new Error('首次准备产物不能重建');
-    return prepare(context,out,run,root);
+    return prepare(context,out,run,root,mode);
   }
   if(!['publish','finalize'].includes(phase))throw new Error('未知发布阶段');
   await verifyRecovery(env,fetchAPI);
-  const manifest=verify(context,out,run);
+  const manifest=verify(context,out,run,mode);
   if(phase==='publish')return publishPackages(manifest,out,run,fetchAPI);
   return finalize(manifest,run);
 }
 
-module.exports={releaseContext,applyReleaseNotes,prepare,verify,publishPackages,finalize,verifyRecovery};
+module.exports={releaseContext,applyReleaseNotes,prepare,verify,publishPackages,finalize,verifyRecovery,main};
 if(require.main===module)main().catch(error=>{console.error(error.message);process.exitCode=1;});
