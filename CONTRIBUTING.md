@@ -153,15 +153,13 @@ After filling in the relevant information, click Create pull request to submit.
 
 ## PR checks and merge process
 
-**Activation status snapshot (2026-10-29):** The supporting Bot and BugServer code is deployed. The legacy Photo CI handoff still awaits review and merge of this PR; new PR discovery and repository-scoped identities are not enabled. Maintainers will confirm the activation cutoff and the initial complete discovery snapshot when enabling the workflow. The scope below describes behavior after activation; merging this documentation does not activate it. Check maintainer updates in [this repository's handoff PR](https://github.com/VisActor/VTable/pull/5358) for the latest activation status and times.
-
 Automated code review and the PR workflow provide evidence and merge recommendations. Maintainers make the final approval and merge decisions manually.
 
 ### Scope
 
-The new workflow handles non-Draft PRs created after activation initialization and satisfying the configured creation-time cutoff, with both head and base branches in this repository and `develop` as the base branch. PRs targeting `main`, `dev/*`, or other branches are excluded from this workflow and retain the existing Photo CI trigger rules. An internal PR means a PR between branches of the same repository, regardless of the author's employment or organization membership.
+Open a PR against `develop` and mark it **Ready for review** when it is ready for CI. Same-repository PRs are eligible after the original activation cutoff (2026-10-29 09:35 UTC). PRs from any fork are eligible if created strictly after **2026-11-26 09:19:53 UTC**. Other target branches retain their existing CI rules.
 
-A new Draft PR satisfying the creation-time conditions becomes eligible after it is marked Ready for review. Existing PRs are not backfilled by pushing commits, reopening them, or marking them ready. Fork PRs are not included in this workflow yet. Separately selected gray-validation PRs follow the scope announced by maintainers.
+For a fork PR, check **Bug Server CI** on the current commit. If GitHub requests approval, a maintainer reviews the changes and clicks **Approve workflows to run**. After the handoff succeeds, the controller dispatches [Fork unit tests](.github/workflows/fork-unit.yml) in the upstream repository. Check that run and the Bot summary for the current head and base. Photo results are available for review; fork runs do not update baselines.
 
 Automated CR and GitHub Actions have independent execution scopes. The absence of a new-workflow summary does not waive testing or human review.
 
