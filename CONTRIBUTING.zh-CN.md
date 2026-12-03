@@ -151,15 +151,13 @@ git push origin docs/add-funnel-demo
 
 ## PR 检查与合入流程
 
-**接入状态快照（2026-10-29）**：Bot 与 BugServer 支持代码已部署；旧 Photo CI 交接尚待本 PR 审核合入，新 PR 自动发现和仓库级身份尚未启用。启用起点及首次完整初始化将在正式启用时确认。以下范围描述启用后的行为，文档合入不等于自动启用；最新启用进度和时间以[本仓交接 PR](https://github.com/VisActor/VTable/pull/5358)中的维护者更新为准。
-
 本仓库使用自动代码审查和 PR 检查工作流辅助维护者评审。自动结果用于提供检查结论与合入建议；最终批准和合入由维护者人工完成。
 
 ### 适用范围
 
-新工作流接入完成启用初始化后新建、符合接入时间要求，且源分支和目标分支均属于本仓库、目标分支为 `develop` 的非 Draft PR。`main`、`dev/*` 及其他目标分支暂不接入新工作流，继续适用旧 Photo CI 的原有触发规则。这里的“内部 PR”指同仓库分支之间的 PR，不以作者是否为公司员工判断。
+PR 请发往 `develop`，准备好运行 CI 后标记为 **Ready for review**。同仓 PR 沿用原接入起点（2026-10-29 09:35 UTC）。任意 fork 创建的 PR 均可接入，创建时间须严格晚于 **2026-11-26 09:19:53 UTC**。其他目标分支沿用原有 CI 规则。
 
-符合创建时间条件的新 Draft PR，在转为 Ready for review 后进入流程。启用前已有的 PR 不因推送提交、重新打开或转为 Ready 而自动补跑；fork PR 暂不接入这套工作流。单独指定的灰度 PR 以维护者公布的范围为准。
+对于 fork PR，请查看当前提交的 **Bug Server CI**。如果 GitHub 提示等待批准，由维护者核对改动后点击 **Approve workflows to run**。交接成功后，控制器在上游仓库派发[单测](.github/workflows/fork-unit.yml)。请按当前 head 和 base 核对该次运行及 Bot 摘要。Photo 提供报告供人工核查，fork 运行不会更新基准图。
 
 自动代码审查和 GitHub Actions 各自有独立的执行范围。没有出现新工作流摘要，不表示该 PR 不需要测试或人工评审。
 
