@@ -23,17 +23,39 @@ export type QueryResult = {
   results: QueryResultItem[];
 };
 
+/** 异步搜索返回的数量只代表已保存命中；limited 不是全量总数。 */
+export type AsyncSearchResult = QueryResult & {
+  index: number;
+  status: 'complete' | 'limited' | 'cancelled';
+  scannedCells: number;
+  totalCells?: number;
+};
+
+export type AsyncSearchOptions = {
+  /** 按主表验证、按各表本地视图应用列号；子表不存在的列跳过，省略表示所有列。 */
+  columns?: number[];
+  /** 最多保存的命中单元格数，默认 1000，达到上限即停止扫描。 */
+  maxResults?: number;
+  /** 单个计算片段的时间预算，默认 8ms。 */
+  timeSliceMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: { scannedCells: number; totalCells?: number; matchedCells: number }) => void;
+};
+
 export type SearchComponentOption = {
   table: IVTable;
   autoJump?: boolean;
   skipHeader?: boolean;
-  highlightCellStyle?: VTable.TYPES.CellStyle;
+  /** 使用关键字插件时设为 none，跳过整格样式登记和刷新。 */
+  highlightMode?: 'cell' | 'none';
+  highlightCellStyle?: Partial<VTable.TYPES.CellStyle>;
   /**
    * @deprecated use focusHighlightCellStyle instead
    */
-  focuseHighlightCellStyle?: VTable.TYPES.CellStyle;
-  focusHighlightCellStyle?: VTable.TYPES.CellStyle;
+  focuseHighlightCellStyle?: Partial<VTable.TYPES.CellStyle>;
+  focusHighlightCellStyle?: Partial<VTable.TYPES.CellStyle>;
   queryMethod?: (queryStr: string, value: string, option?: { col: number; row: number; table: IVTable }) => boolean;
+  /** 限定列时自定义回调应尊重传入字段范围，节点身份仍保持不变。 */
   treeQueryMethod?: (queryStr: string, node: any, fieldsToSearch?: string[], option?: { table: IVTable }) => boolean;
   fieldsToSearch?: string[];
   scrollOption?: ITableAnimationOption;
@@ -59,6 +81,8 @@ type SearchTableEntry = {
   table: IVTable;
   parentRow?: number;
 };
+
+type SearchTableSnapshot = { data: number; view: number; rows: number; cols: number; tree: boolean };
 
 const defaultHighlightCellStyle: Partial<VTable.TYPES.CellStyle> = {
   bgColor: 'rgba(255, 255, 0, 0.2)'
@@ -101,6 +125,23 @@ export class SearchComponent {
   isTree: boolean;
   treeIndex: number;
   scrollOption: ITableAnimationOption;
+  private highlightMode: 'cell' | 'none';
+  private searchGeneration = 0;
+  private queryStateVersion = 0;
+  private styleStateVersion = 0;
+  private releaseState: 'active' | 'releasing' | 'released' = 'active';
+  private lifecycleListeners: number[] = [];
+  private resultDataRevision = 0;
+  private resultViewRevision = 0;
+  private pendingStyleRefreshes = new Map<string, { table: IVTable; position: SearchCellPosition }>();
+  private styleRefreshDepth = 0;
+  private flushingStyleRefreshes = false;
+  private styleRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private lastSearchWasAsync = false;
+  private resultSnapshots = new Map<IVTable, SearchTableSnapshot>();
+  private scannedTreeColumns = new WeakMap<object, number>();
+
   private resultTableMap = new WeakMap<object, IVTable>();
   private resultTreeMap = new WeakMap<object, boolean>();
   private resultParentRowMap = new WeakMap<object, number>();
@@ -115,6 +156,7 @@ export class SearchComponent {
     this.table = option.table;
     this.autoJump = option.autoJump || false;
     this.skipHeader = option.skipHeader || false;
+    this.highlightMode = option.highlightMode ?? 'cell';
     this.highlightCellStyle = option.highlightCellStyle || defaultHighlightCellStyle;
     this.focusHighlightCellStyle =
       // 兼容兜底处理，修复拼写错误的问题
@@ -128,8 +170,28 @@ export class SearchComponent {
     this.scrollOption =
       option.scrollOption || ({ duration: 900, easing: 'quartIn' as EasingType } as ITableAnimationOption);
     this.enableViewportScroll = option.enableViewportScroll || false;
-    this.table.registerCustomCellStyle(HighlightStyleId, this.highlightCellStyle as any);
-    this.table.registerCustomCellStyle(FocusHighlightStyleId, this.focusHighlightCellStyle as any);
+    this.queryStr = '';
+    this.queryResult = [];
+    this.currentIndex = -1;
+    this.resultDataRevision = this.table.cellTextHighlightRevision ?? 0;
+    this.resultViewRevision = this.table.cellTextHighlightViewRevision ?? 0;
+    if (this.highlightMode === 'cell') {
+      this.table.registerCustomCellStyle(HighlightStyleId, this.highlightCellStyle as any);
+      this.table.registerCustomCellStyle(FocusHighlightStyleId, this.focusHighlightCellStyle as any);
+    }
+    // 数据或排序变化使旧坐标失效；只清除查询状态，不干预业务样式。
+    if (typeof this.table.on === 'function') {
+      for (const event of ['before_update_option', 'after_sort', 'change_cell_value', 'change_cell_values'] as const) {
+        this.lifecycleListeners.push(
+          this.table.on(event, () => {
+            this.cancelSearch();
+            this.queryResult = [];
+            this.queryStr = '';
+            this.currentIndex = -1;
+          })
+        );
+      }
+    }
   }
 
   private getSearchTableEntries(): SearchTableEntry[] {
@@ -155,7 +217,14 @@ export class SearchComponent {
   }
 
   private isTableAvailable(table: IVTable | undefined): table is IVTable {
-    return !!table && !(table as any).isReleased && !this.isMasterTableReleasing(table) && !!(table as any).scenegraph;
+    return (
+      !!table &&
+      !this.table.isReleased &&
+      !table.isReleased &&
+      !this.isMasterTableReleasing() &&
+      !this.isMasterTableReleasing(table) &&
+      !!table.scenegraph
+    );
   }
 
   private isMasterTableReleasing(table: IVTable = this.table): boolean {
@@ -169,7 +238,7 @@ export class SearchComponent {
     }
 
     const pluginManager = (table as any).pluginManager;
-    // The root table can retain this flag after its plugin is removed, so only honor it while the plugin is registered.
+    // 主表移除插件后可能保留释放标记，只在插件仍注册时采用该标记。
     return (
       typeof pluginManager?.getPluginByName === 'function' && !!pluginManager.getPluginByName('Master Detail Plugin')
     );
@@ -213,6 +282,13 @@ export class SearchComponent {
   }
 
   private isTreeTable(table: IVTable): boolean {
+    // 分组节点由当前视图派生，重新分组会改变路径，必须按可见坐标校验版本。
+    if (
+      (table as any).internalProps?.groupBy ||
+      Array.isArray((table as any).internalProps?.dataConfig?.groupByRules)
+    ) {
+      return false;
+    }
     if (table.isPivotTable?.()) {
       return false;
     }
@@ -226,7 +302,7 @@ export class SearchComponent {
     return !!(table as any).options?.columns?.some((item: any) => item?.tree);
   }
 
-  private getResultTable(resultItem: typeof this.queryResult[number]): IVTable | undefined {
+  private getResultTable(resultItem: QueryResultItem): IVTable | undefined {
     const table = resultItem.table ?? this.resultTableMap.get(resultItem as object);
     if (table) {
       return this.isTableAvailable(table) ? table : undefined;
@@ -234,7 +310,7 @@ export class SearchComponent {
     return this.isTableAvailable(this.table) ? this.table : undefined;
   }
 
-  private getResultParentRow(resultItem: typeof this.queryResult[number]): number | undefined {
+  private getResultParentRow(resultItem: QueryResultItem): number | undefined {
     if (typeof resultItem.parentRow === 'number') {
       return resultItem.parentRow;
     }
@@ -264,7 +340,7 @@ export class SearchComponent {
     return activeTables;
   }
 
-  private isResultAvailable(resultItem: typeof this.queryResult[number], activeTables?: Set<IVTable>): boolean {
+  private isResultAvailable(resultItem: QueryResultItem, activeTables?: Set<IVTable>): boolean {
     const table = this.getResultTable(resultItem);
     const tables = activeTables || this.getActiveSearchTableSet();
     return !!table && tables.has(table) && this.isTableAvailable(table);
@@ -328,7 +404,7 @@ export class SearchComponent {
     }
   }
 
-  private isTreeResult(resultItem: typeof this.queryResult[number]): boolean {
+  private isTreeResult(resultItem: QueryResultItem): boolean {
     return this.resultTreeMap.get(resultItem as object) ?? Array.isArray(resultItem.indexNumber);
   }
 
@@ -349,10 +425,11 @@ export class SearchComponent {
   }
 
   private addQueryResult(
-    resultItem: typeof this.queryResult[number],
+    resultItem: QueryResultItem,
     table: IVTable,
     isTree = false,
-    parentRow?: number
+    parentRow?: number,
+    results: QueryResultItem[] = this.queryResult
   ): void {
     resultItem.table = table;
     resultItem.tableId = this.getTableId(table);
@@ -360,13 +437,15 @@ export class SearchComponent {
       resultItem.parentRow = parentRow;
       this.resultParentRowMap.set(resultItem as object, parentRow);
     }
-    this.queryResult.push(resultItem);
+    results.push(resultItem);
     this.resultTableMap.set(resultItem as object, table);
     this.resultTreeMap.set(resultItem as object, isTree);
-    this.resultTables.add(table);
+    if (results === this.queryResult) {
+      this.resultTables.add(table);
+    }
   }
 
-  private getResultCellPosition(resultItem: typeof this.queryResult[number]): SearchCellPosition | undefined {
+  private getResultCellPosition(resultItem: QueryResultItem): SearchCellPosition | undefined {
     if (this.isTreeResult(resultItem)) {
       return this.getVisibleTreeCell(resultItem);
     }
@@ -384,7 +463,7 @@ export class SearchComponent {
     return undefined;
   }
 
-  private getResultCell(resultItem: typeof this.queryResult[number]): { col: number; row: number } | undefined {
+  private getResultCell(resultItem: QueryResultItem): { col: number; row: number } | undefined {
     const position = this.getResultCellPosition(resultItem);
     if (!position) {
       return undefined;
@@ -413,24 +492,148 @@ export class SearchComponent {
     return `${range.start.col}:${range.start.row}:${range.end.col}:${range.end.row}`;
   }
 
-  private refreshCellStyle(table: IVTable, position: SearchCellPosition | any): void {
-    const range = this.getCellPositionRange(position);
-    if (!range) {
-      return;
-    }
-    const plugin = (table as any).customCellStylePlugin;
-    if (typeof plugin?.refreshCustomCellStyleRange === 'function') {
-      plugin.refreshCustomCellStyleRange(position, true);
-      return;
-    }
-    for (let col = range.start.col; col <= range.end.col; col++) {
-      for (let row = range.start.row; row <= range.end.row; row++) {
-        table.scenegraph.updateCellContent(col, row, true);
-      }
+  private ownsStyleUpdate(table: IVTable, generation: number, dataRevision: number): boolean {
+    return (
+      this.releaseState !== 'released' &&
+      this.isTableAvailable(table) &&
+      generation === this.searchGeneration &&
+      dataRevision === (table.cellTextHighlightRevision ?? 0)
+    );
+  }
+
+  private queueStyleRefresh(table: IVTable, position: SearchCellPosition): void {
+    const key = this.getCellPositionKey(position);
+    if (key) {
+      this.pendingStyleRefreshes.set(`${this.getTableId(table)}|${key}`, { table, position });
     }
   }
 
+  private refreshStyledPosition(
+    table: IVTable,
+    position: SearchCellPosition,
+    generation: number,
+    dataRevision: number
+  ): boolean {
+    if (!this.ownsStyleUpdate(table, generation, dataRevision)) {
+      this.flushPendingStyleRefreshes();
+      return false;
+    }
+    const range = this.getCellPositionRange(position);
+    if (!range) {
+      return true;
+    }
+    const styleVersion = this.styleStateVersion;
+    this.styleRefreshDepth++;
+    try {
+      const plugin = table.customCellStylePlugin as any;
+      if (typeof plugin?.refreshCustomCellStyleRange === 'function') {
+        plugin.refreshCustomCellStyleRange(position, true);
+      } else {
+        refresh: for (
+          let col = Math.max(0, range.start.col);
+          col <= Math.min(table.colCount - 1, range.end.col);
+          col++
+        ) {
+          for (let row = Math.max(0, range.start.row); row <= Math.min(table.rowCount - 1, range.end.row); row++) {
+            table.scenegraph.updateCellContent(col, row, true);
+            if (!this.ownsStyleUpdate(table, generation, dataRevision)) {
+              break refresh;
+            }
+          }
+        }
+      }
+    } catch (error) {
+      if (!table.isReleased) {
+        throw error;
+      }
+    } finally {
+      this.styleRefreshDepth--;
+    }
+    if (this.releaseState === 'released') {
+      this.pendingStyleRefreshes.clear();
+      return false;
+    }
+    if (!this.isTableAvailable(table)) {
+      this.flushPendingStyleRefreshes();
+      return false;
+    }
+    if (!this.ownsStyleUpdate(table, generation, dataRevision)) {
+      if (styleVersion !== this.styleStateVersion || dataRevision !== (table.cellTextHighlightRevision ?? 0)) {
+        this.queueStyleRefresh(table, position);
+      }
+      this.flushPendingStyleRefreshes();
+      return false;
+    }
+    return true;
+  }
+
+  private deferStyleRefreshes(): void {
+    if (this.releaseState !== 'active' || this.styleRefreshTimer !== undefined) {
+      return;
+    }
+    this.styleRefreshTimer = setTimeout(() => {
+      this.styleRefreshTimer = undefined;
+      if (this.releaseState === 'active') {
+        this.flushPendingStyleRefreshes();
+      }
+    }, 0);
+  }
+
+  private isReleaseComplete(): boolean {
+    return this.releaseState === 'released';
+  }
+
+  private flushPendingStyleRefreshes(): void {
+    if (this.isReleaseComplete()) {
+      this.pendingStyleRefreshes.clear();
+      return;
+    }
+    if (this.styleRefreshDepth || this.flushingStyleRefreshes) {
+      return;
+    }
+    this.flushingStyleRefreshes = true;
+    const attempts = new Map<string, number>();
+    const refreshed = new Set<IVTable>();
+    try {
+      while (this.pendingStyleRefreshes.size) {
+        const [key, item] = this.pendingStyleRefreshes.entries().next().value;
+        if (!this.isTableAvailable(item.table)) {
+          this.pendingStyleRefreshes.delete(key);
+          continue;
+        }
+        const count = attempts.get(key) ?? 0;
+        if (count >= 2) {
+          this.deferStyleRefreshes();
+          break;
+        }
+        attempts.set(key, count + 1);
+        this.pendingStyleRefreshes.delete(key);
+        refreshed.add(item.table);
+        this.refreshStyledPosition(
+          item.table,
+          item.position,
+          this.searchGeneration,
+          item.table.cellTextHighlightRevision ?? 0
+        );
+      }
+      if (!this.isReleaseComplete()) {
+        refreshed.forEach(table => {
+          if (this.isTableAvailable(table)) {
+            table.scenegraph.updateNextFrame();
+          }
+        });
+      }
+    } finally {
+      this.flushingStyleRefreshes = false;
+    }
+  }
+
+  private refreshCellStyle(table: IVTable, position: SearchCellPosition): boolean {
+    return this.refreshStyledPosition(table, position, this.searchGeneration, table.cellTextHighlightRevision ?? 0);
+  }
+
   private arrangeSearchCellStyle(table: IVTable, position: SearchCellPosition, customStyleId: string): void {
+    this.styleStateVersion++;
     const plugin = (table as any).customCellStylePlugin;
     const positionKey = this.getCellPositionKey(position);
     if (plugin && positionKey && typeof plugin.setCustomCellStyleOverlay === 'function') {
@@ -472,6 +675,7 @@ export class SearchComponent {
     const plugin = (table as any).customCellStylePlugin;
     const positionKey = this.getCellPositionKey(position);
     if (plugin && positionKey && typeof plugin.setCustomCellStyleOverlay === 'function') {
+      this.styleStateVersion++;
       plugin.setCustomCellStyleOverlay(SearchStyleOverlayId, position, undefined);
       this.searchStylePositions.get(table as object)?.delete(positionKey);
       return;
@@ -483,6 +687,7 @@ export class SearchComponent {
     }
     for (const item of arrangements) {
       if (searchStyleIds.has(item?.customStyleId) && this.getCellPositionKey(item.cellPosition) === positionKey) {
+        this.styleStateVersion++;
         item.customStyleId = null;
       }
     }
@@ -494,6 +699,9 @@ export class SearchComponent {
     const overlayPositions = this.searchStylePositions.get(table as object);
     if (plugin && overlayPositions && typeof plugin.clearCustomCellStyleOverlay === 'function') {
       overlayPositions.forEach((position, key) => positionsToRefresh.set(key, position));
+      if (overlayPositions.size) {
+        this.styleStateVersion++;
+      }
       plugin.clearCustomCellStyleOverlay(SearchStyleOverlayId);
       this.searchStylePositions.delete(table as object);
       return positionsToRefresh;
@@ -521,15 +729,13 @@ export class SearchComponent {
       return positionsToRefresh;
     }
 
+    this.styleStateVersion++;
     arrangements.splice(0, arrangements.length, ...retainedArrangements);
     plugin?._rebuildCustomCellStyleArrangementIndex?.call(plugin);
     return positionsToRefresh;
   }
 
-  private setSearchCellStyle(
-    resultItem: typeof this.queryResult[number],
-    customStyleId: string | undefined = HighlightStyleId
-  ): void {
+  private setSearchCellStyle(resultItem: QueryResultItem, customStyleId: string | undefined = HighlightStyleId): void {
     const table = this.getResultTable(resultItem);
     if (!this.isTableAvailable(table)) {
       return;
@@ -547,53 +753,104 @@ export class SearchComponent {
     } else {
       this.clearSearchCellStyleAtPosition(table, position);
     }
-    this.refreshCellStyle(table, position);
-    table.scenegraph.updateNextFrame();
+    if (this.refreshCellStyle(table, position) && this.releaseState === 'active' && this.isTableAvailable(table)) {
+      table.scenegraph.updateNextFrame();
+    }
   }
 
-  private searchTable(table: IVTable, parentRow?: number): void {
-    if (this.isTreeTable(table)) {
-      this.searchTreeTable(table, parentRow);
-      return;
-    }
+  private captureTableSnapshots(entries: SearchTableEntry[]): Map<IVTable, SearchTableSnapshot> {
+    return new Map(
+      entries.map(({ table }) => [
+        table,
+        {
+          data: table.cellTextHighlightRevision ?? 0,
+          view: table.cellTextHighlightViewRevision ?? 0,
+          rows: table.rowCount,
+          cols: table.colCount,
+          tree: this.isTreeTable(table)
+        }
+      ])
+    );
+  }
 
+  private tablesUnchanged(snapshots: Map<IVTable, SearchTableSnapshot>): boolean {
+    for (const [table, snapshot] of snapshots) {
+      if (
+        !this.isTableAvailable(table) ||
+        (table.cellTextHighlightRevision ?? 0) !== snapshot.data ||
+        table.colCount !== snapshot.cols ||
+        (!snapshot.tree &&
+          ((table.cellTextHighlightViewRevision ?? 0) !== snapshot.view || table.rowCount !== snapshot.rows))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private publishResults(results: QueryResultItem[], snapshots: Map<IVTable, SearchTableSnapshot>): void {
+    this.queryResult = this.sortMasterDetailResultsByVisualOrder(results);
+    this.resultTables = new Set(this.queryResult.map(item => item.table ?? this.table));
+    this.resultSnapshots = snapshots;
+  }
+
+  private searchTable(
+    table: IVTable,
+    parentRow?: number,
+    query = this.queryStr,
+    results: QueryResultItem[] = this.queryResult,
+    ownsQuery = () => this.releaseState === 'active'
+  ): boolean {
+    if (this.isTreeTable(table)) {
+      return this.searchTreeTable(table, parentRow, query, results, ownsQuery);
+    }
     const seenPositions = new Set<string>();
-    const rowCount = typeof (table as any).rowCount === 'number' ? (table as any).rowCount : 0;
-    const colCount = typeof (table as any).colCount === 'number' ? (table as any).colCount : 0;
+    const rowCount = typeof table.rowCount === 'number' ? table.rowCount : 0;
+    const colCount = typeof table.colCount === 'number' ? table.colCount : 0;
     for (let row = 0; row < rowCount; row++) {
       for (let col = 0; col < colCount; col++) {
+        if (!ownsQuery()) {
+          return false;
+        }
         if (this.skipHeader && table.isHeader(col, row)) {
           continue;
         }
         const value = table.getCellValue(col, row);
-        if (!this.queryMethod(this.queryStr, value, { col, row, table })) {
+        if (!ownsQuery()) {
+          return false;
+        }
+        const matched = this.queryMethod(query, value, { col, row, table });
+        if (!ownsQuery()) {
+          return false;
+        }
+        if (!matched) {
           continue;
         }
         const mergeCell = table.getCellRange(col, row);
+        if (!ownsQuery()) {
+          return false;
+        }
         const isMerged = mergeCell.start.col !== mergeCell.end.col || mergeCell.start.row !== mergeCell.end.row;
         const position = isMerged ? { range: mergeCell } : { col, row };
-        const positionKey = this.getCellPositionKey(position);
-        if (positionKey && seenPositions.has(positionKey)) {
+        const key = this.getCellPositionKey(position);
+        if (key && seenPositions.has(key)) {
           continue;
         }
-        if (positionKey) {
-          seenPositions.add(positionKey);
+        if (key) {
+          seenPositions.add(key);
         }
         this.addQueryResult(
           isMerged
-            ? {
-                col: mergeCell.start.col,
-                row: mergeCell.start.row,
-                range: mergeCell,
-                value
-              }
+            ? { col: mergeCell.start.col, row: mergeCell.start.row, range: mergeCell, value }
             : { col, row, value },
           table,
           false,
-          parentRow
+          parentRow,
+          results
         );
       }
     }
+    return ownsQuery();
   }
 
   private getTableRecords(table: IVTable): any[] {
@@ -602,69 +859,84 @@ export class SearchComponent {
     return Array.isArray(records) ? records : [];
   }
 
-  private searchTreeTable(table: IVTable, parentRow?: number): void {
-    const records = this.getTableRecords(table);
+  private searchTreeTable(
+    table: IVTable,
+    parentRow?: number,
+    query = this.queryStr,
+    results: QueryResultItem[] = this.queryResult,
+    ownsQuery = () => this.releaseState === 'active'
+  ): boolean {
     const treeCol = this.getTreeCol(table);
     const childrenKey = (table as any).options?.childrenKey || 'children';
-    const seenResults = new Set<string>();
-
-    const addTreeResult = (path: number[], col: number, value?: unknown) => {
+    const seen = new Set<string>();
+    const add = (path: number[], col: number, value?: unknown) => {
       const key = `${path.join('.')}:${col}`;
-      if (seenResults.has(key)) {
+      if (seen.has(key)) {
         return;
       }
-      seenResults.add(key);
-      this.addQueryResult(
-        {
-          indexNumber: path,
-          col,
-          value: isValid(value) ? value?.toString?.() ?? String(value) : undefined
-        },
-        table,
-        true,
-        parentRow
-      );
+      const text = isValid(value) ? value?.toString?.() ?? String(value) : undefined;
+      if (!ownsQuery()) {
+        return;
+      }
+      seen.add(key);
+      this.addQueryResult({ indexNumber: path, col, value: text }, table, true, parentRow, results);
     };
-
-    const walk = (nodes: any[], path: number[]) => {
-      nodes.forEach((item: any, idx: number) => {
-        if (!item || typeof item !== 'object') {
-          return;
+    const walk = (nodes: any[], path: number[]): boolean => {
+      for (let index = 0; index < nodes.length; index++) {
+        if (!ownsQuery()) {
+          return false;
         }
-        const currentPath = [...path, idx];
-        const searchFields =
-          Array.isArray(this.fieldsToSearch) && this.fieldsToSearch.length > 0
-            ? this.fieldsToSearch
-            : Object.keys(item);
-        let hitAnyField = false;
-        searchFields.forEach(field => {
-          const value = item[field];
+        const node = nodes[index];
+        if (!node || typeof node !== 'object') {
+          continue;
+        }
+        const currentPath = [...path, index];
+        const fields = this.fieldsToSearch.length ? this.fieldsToSearch : Object.keys(node);
+        let hit = false;
+        for (const field of fields) {
+          const value = node[field];
+          if (!ownsQuery()) {
+            return false;
+          }
           if (!isValid(value)) {
-            return;
+            continue;
           }
           const col = this.getHeaderCellAddressByField(table, field)?.col ?? treeCol;
-          if (this.queryMethod(this.queryStr, value, { col, row: 0, table })) {
-            hitAnyField = true;
-            addTreeResult(currentPath, col, value);
+          const matched = this.queryMethod(query, value, { col, row: 0, table });
+          if (!ownsQuery()) {
+            return false;
           }
-        });
-
-        if (
-          !hitAnyField &&
-          this.treeQueryMethod &&
-          this.treeQueryMethod(this.queryStr, item, this.fieldsToSearch, { table })
-        ) {
-          addTreeResult(currentPath, treeCol);
+          if (matched) {
+            hit = true;
+            add(currentPath, col, value);
+          }
+          if (!ownsQuery()) {
+            return false;
+          }
         }
-
-        const children = item[childrenKey];
-        if (Array.isArray(children) && children.length > 0) {
-          walk(children, currentPath);
+        if (!hit) {
+          const matched = this.treeQueryMethod(query, node, this.fieldsToSearch, { table });
+          if (!ownsQuery()) {
+            return false;
+          }
+          if (matched) {
+            add(currentPath, treeCol);
+          }
         }
-      });
+        if (!ownsQuery()) {
+          return false;
+        }
+        const children = node[childrenKey];
+        if (!ownsQuery()) {
+          return false;
+        }
+        if (Array.isArray(children) && !walk(children, currentPath)) {
+          return false;
+        }
+      }
+      return ownsQuery();
     };
-
-    walk(records, []);
+    return walk(this.getTableRecords(table), []);
   }
 
   private getHeaderOffset(table: IVTable): number {
@@ -742,7 +1014,7 @@ export class SearchComponent {
     return treeColumn ? treeLeafCol : 0;
   }
 
-  private getVisibleTreeCell(resultItem: typeof this.queryResult[number]): { col: number; row: number } | undefined {
+  private getVisibleTreeCell(resultItem: QueryResultItem): { col: number; row: number } | undefined {
     if (!resultItem.indexNumber) {
       return undefined;
     }
@@ -760,20 +1032,37 @@ export class SearchComponent {
     };
   }
 
-  private clearRenderedCellStyles(targetTable: IVTable = this.table) {
-    if (!this.isTableAvailable(targetTable)) {
-      return;
+  private clearRenderedCellStyles(table: IVTable, generation: number, revision: number): boolean {
+    if (!this.ownsStyleUpdate(table, generation, revision)) {
+      return false;
     }
-    const positionsToRefresh = this.clearSearchCellStyles(targetTable);
-    positionsToRefresh.forEach(position => this.refreshCellStyle(targetTable, position));
+    const positions = this.clearSearchCellStyles(table);
+    positions.forEach(position => this.queueStyleRefresh(table, position));
+    while (this.pendingStyleRefreshes.size) {
+      if (!this.ownsStyleUpdate(table, generation, revision)) {
+        this.flushPendingStyleRefreshes();
+        return false;
+      }
+      const [key, item] = this.pendingStyleRefreshes.entries().next().value;
+      this.pendingStyleRefreshes.delete(key);
+      if (!this.isTableAvailable(item.table)) {
+        continue;
+      }
+      if (
+        !this.refreshStyledPosition(item.table, item.position, generation, item.table.cellTextHighlightRevision ?? 0)
+      ) {
+        return false;
+      }
+    }
+    return this.ownsStyleUpdate(table, generation, revision);
   }
 
-  private sortMasterDetailResultsByVisualOrder(): void {
-    if (!this.isMasterDetailTable() || this.queryResult.length < 2) {
-      return;
+  private sortMasterDetailResultsByVisualOrder(results: QueryResultItem[] = this.queryResult): QueryResultItem[] {
+    if (!this.isMasterDetailTable() || results.length < 2) {
+      return results;
     }
     const headerOffset = this.getHeaderOffset(this.table);
-    this.queryResult = this.queryResult
+    const sorted = results
       .map((result, index) => {
         const table = this.getResultTable(result);
         const isMasterResult = table === this.table;
@@ -788,184 +1077,602 @@ export class SearchComponent {
       })
       .sort((a, b) => a.parentRow - b.parentRow || a.tableOrder - b.tableOrder || a.index - b.index)
       .map(item => item.result);
+    if (results === this.queryResult) {
+      this.queryResult = sorted;
+    }
+    return sorted;
   }
 
   private syncNewSearchTables(): void {
-    if (!this.queryStr || !this.isMasterDetailTable()) {
+    // 异步查询保持启动时的表集合，不让同步导航退化为无界扫描。
+    if (this.lastSearchWasAsync || !this.queryStr || !this.isMasterDetailTable()) {
       return;
     }
-    const newEntries = this.getSearchTableEntries().filter(entry => !this.searchedTables.has(entry.table));
-    if (!newEntries.length) {
+    const entries = this.getSearchTableEntries().filter(entry => !this.searchedTables.has(entry.table));
+    if (!entries.length) {
       return;
     }
-
-    const currentResult =
-      this.currentIndex >= 0 && this.currentIndex < this.queryResult.length
-        ? this.queryResult[this.currentIndex]
-        : undefined;
-    const previousResultCount = this.queryResult.length;
-    for (const entry of newEntries) {
-      this.searchedTables.add(entry.table);
-      this.searchTable(entry.table, entry.parentRow);
+    const generation = this.searchGeneration;
+    const snapshots = this.captureTableSnapshots(entries);
+    const owns = () =>
+      this.releaseState === 'active' &&
+      generation === this.searchGeneration &&
+      !this.hasStaleResults() &&
+      this.tablesUnchanged(snapshots);
+    const current = this.currentIndex >= 0 ? this.queryResult[this.currentIndex] : undefined;
+    const results = [...this.queryResult];
+    for (const entry of entries) {
+      if (!this.searchTable(entry.table, entry.parentRow, this.queryStr, results, owns)) {
+        return;
+      }
     }
-    if (this.queryResult.length === previousResultCount) {
+    if (!owns()) {
       return;
     }
-
-    this.sortMasterDetailResultsByVisualOrder();
-    this.currentIndex = currentResult ? this.queryResult.indexOf(currentResult) : -1;
+    // 全批成功后才登记已扫描表，失效的子表仍可由后续导航重新发现。
+    entries.forEach(entry => this.searchedTables.add(entry.table));
+    for (const [table, snapshot] of snapshots) {
+      this.resultSnapshots.set(table, snapshot);
+    }
+    if (results.length === this.queryResult.length) {
+      return;
+    }
+    this.publishResults(results, this.resultSnapshots);
+    this.currentIndex = current ? this.queryResult.indexOf(current) : -1;
     this.updateCellStyle();
-    this.callback?.(
-      {
-        queryStr: this.queryStr,
-        results: this.queryResult
-      },
-      this.table
-    );
+    if (!owns()) {
+      return;
+    }
+    this.callback?.({ queryStr: this.queryStr, results: this.queryResult }, this.table);
   }
 
   search(str: string) {
+    if (this.releaseState !== 'active' || this.table.isReleased) {
+      return { index: 0, results: [] };
+    }
+    const generation = this.searchGeneration + 1;
+    const entries = this.getSearchTableEntries();
+    const snapshots = this.captureTableSnapshots(entries);
     this.clear();
+    const owns = () =>
+      this.releaseState === 'active' && generation === this.searchGeneration && this.tablesUnchanged(snapshots);
+    if (!owns()) {
+      return { index: 0, results: [] };
+    }
+    const stateVersion = this.queryStateVersion;
+    const cancelled = (): { index: number; results: QueryResultItem[] } => {
+      if (this.releaseState === 'active' && this.queryStateVersion === stateVersion) {
+        this.queryStr = '';
+        this.queryResult = [];
+        this.currentIndex = -1;
+        this.updateCellStyle(false);
+      }
+      return { index: 0, results: [] };
+    };
     this.queryStr = str;
-
     if (!str) {
-      return {
-        index: 0,
-        results: this.queryResult
-      };
+      return { index: 0, results: this.queryResult };
     }
     this.isTree = this.isTreeTable(this.table);
     this.treeIndex = this.isTree ? this.getTreeCol(this.table) : 0;
-    if (this.isTree) {
-      this.searchTreeTable(this.table);
-      const entries = this.getSearchTableEntries();
-      entries.forEach(entry => this.searchedTables.add(entry.table));
-      for (const entry of entries) {
-        if (entry.table !== this.table) {
-          this.searchTable(entry.table, entry.parentRow);
-        }
+    const results: QueryResultItem[] = [];
+    for (const entry of entries) {
+      this.searchedTables.add(entry.table);
+      if (!this.searchTable(entry.table, entry.parentRow, str, results, owns)) {
+        return cancelled();
       }
-      this.sortMasterDetailResultsByVisualOrder();
-
-      this.currentIndex = this.queryResult.length > 0 && this.isTreeResult(this.queryResult[0]) ? 0 : -1;
-
+    }
+    if (!owns()) {
+      return cancelled();
+    }
+    this.publishResults(results, snapshots);
+    if (this.isTree) {
+      this.currentIndex = this.queryResult.length && this.isTreeResult(this.queryResult[0]) ? 0 : -1;
       if (this.currentIndex === 0) {
         this.jumpToResult(this.queryResult[0]);
       }
-
-      if (this.callback) {
-        this.callback(
-          {
-            queryStr: this.queryStr,
-            results: this.queryResult
-          },
-          this.table
-        );
+      if (!owns()) {
+        return cancelled();
+      }
+      this.callback?.({ queryStr: str, results: this.queryResult }, this.table);
+      if (!owns()) {
+        return cancelled();
       }
       this.updateCellStyle();
-
-      if (this.autoJump && this.currentIndex === -1 && this.queryResult.length > 0) {
-        return this.next();
+    } else {
+      this.updateCellStyle();
+      if (!owns()) {
+        return cancelled();
       }
+      this.callback?.({ queryStr: str, results: this.queryResult }, this.table);
+    }
+    if (!owns()) {
+      return cancelled();
+    }
+    if (this.autoJump && (!this.isTree || this.currentIndex === -1) && this.queryResult.length) {
+      const result = this.next();
+      return owns() ? result : cancelled();
+    }
+    return { index: this.currentIndex >= 0 ? this.currentIndex : 0, results: this.queryResult };
+  }
 
-      return {
-        index: this.currentIndex >= 0 ? this.currentIndex : 0,
-        results: this.queryResult
+  /** 取消计算代次；旧任务恢复时不能提交或覆盖新查询。 */
+  cancelSearch(): void {
+    this.searchGeneration++;
+  }
+
+  release(): void {
+    if (this.releaseState !== 'active') {
+      return;
+    }
+    // 先关闭查询入口，清理样式触发的业务重入不能复活控制器。
+    this.releaseState = 'releasing';
+    this.callback = undefined;
+    try {
+      this.clear();
+    } finally {
+      this.releaseState = 'released';
+      if (this.styleRefreshTimer !== undefined) {
+        clearTimeout(this.styleRefreshTimer);
+        this.styleRefreshTimer = undefined;
+      }
+      this.pendingStyleRefreshes.clear();
+      this.lifecycleListeners.forEach(id => this.table.off(id));
+      this.lifecycleListeners = [];
+    }
+  }
+
+  private yieldToMain(): Promise<void> {
+    if (typeof MessageChannel === 'undefined') {
+      return new Promise(resolve => setTimeout(resolve, 0));
+    }
+    // 连续嵌套 setTimeout 会被浏览器钳制到至少 4ms；消息任务避免累计空等。
+    return new Promise(resolve => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        resolve();
       };
-    }
-    const entries = this.getSearchTableEntries();
-    entries.forEach(entry => this.searchedTables.add(entry.table));
-    for (const entry of entries) {
-      this.searchTable(entry.table, entry.parentRow);
-    }
-    this.sortMasterDetailResultsByVisualOrder();
-    this.updateCellStyle();
-
-    if (this.callback) {
-      this.callback(
-        {
-          queryStr: this.queryStr,
-          results: this.queryResult
-        },
-        this.table
-      );
-    }
-
-    if (this.autoJump) {
-      return this.next();
-    }
-    return {
-      index: 0,
-      results: this.queryResult
-    };
+      channel.port2.postMessage(null);
+    });
   }
 
   /**
-   * @description: 为查询结果项设置自定义单元格样式
-   * @param {(typeof this.queryResult)[number]} resultItem 查询结果项
-   * @param {boolean} highlight 是否高亮
-   * @param {string} customStyleId 自定义样式ID
+   * 分片搜索启动时已存在的主表和子表，结果数上限及时间片由所有表共享。
+   * 新展开的子表需重新搜索；同步 next/prev 不会补做无界扫描。
    */
-  arrangeCustomCellStyle(
-    resultItem: typeof this.queryResult[number],
-    highlight: boolean = true,
-    customStyleId: string = HighlightStyleId
-  ) {
+  async searchAsync(str: string, options: AsyncSearchOptions = {}): Promise<AsyncSearchResult> {
+    if (this.releaseState !== 'active' || this.table.isReleased) {
+      return { queryStr: str, results: [], index: -1, status: 'cancelled', scannedCells: 0 };
+    }
+    const maxResults = options.maxResults ?? 1000;
+    const timeSliceMs = options.timeSliceMs ?? 8;
+    if (!Number.isSafeInteger(maxResults) || maxResults < 1) {
+      throw new RangeError('maxResults 必须是正安全整数');
+    }
+    if (!Number.isFinite(timeSliceMs) || timeSliceMs <= 0 || timeSliceMs > 50) {
+      throw new RangeError('timeSliceMs 必须在 0 到 50ms 之间');
+    }
+    const columns = options.columns === undefined ? undefined : [...new Set(options.columns)];
+    if (columns?.some(col => !Number.isInteger(col) || col < 0 || col >= this.table.colCount)) {
+      throw new RangeError('搜索列号超出当前表格范围');
+    }
+    const generation = this.searchGeneration + 1;
+    const entries = this.getSearchTableEntries();
+    const snapshots = this.captureTableSnapshots(entries);
+    const plans = entries.map(entry => ({
+      ...entry,
+      snapshot: snapshots.get(entry.table)!,
+      columns: columns?.filter(col => col < entry.table.colCount)
+    }));
+    this.clear();
+    const stateVersion = this.queryStateVersion;
+    let results: QueryResultItem[] = [];
+    const seen = new Set<string>();
+    const totalCells = plans.some(plan => plan.snapshot.tree)
+      ? undefined
+      : plans.reduce((total, plan) => total + plan.snapshot.rows * (plan.columns?.length ?? plan.snapshot.cols), 0);
+    let scannedCells = 0;
+    let visitedCandidates = 0;
+    const cancelled = () =>
+      this.releaseState !== 'active' ||
+      generation !== this.searchGeneration ||
+      options.signal?.aborted ||
+      !this.tablesUnchanged(snapshots) ||
+      !snapshotTablesPresent();
+    const snapshotTablesPresent = () => {
+      if (plans.length < 2) {
+        return true;
+      }
+      const active = this.getActiveSearchTableSet();
+      return plans.every(plan => active.has(plan.table));
+    };
+    const snapshot = (status: AsyncSearchResult['status']): AsyncSearchResult => ({
+      queryStr: str,
+      results,
+      index: results.length ? 0 : -1,
+      status,
+      scannedCells,
+      totalCells
+    });
+    const finishCancelled = () => {
+      if (this.queryStateVersion === stateVersion && this.releaseState === 'active') {
+        this.queryStr = '';
+        this.queryResult = [];
+        this.currentIndex = -1;
+        this.resultDataRevision = this.table.cellTextHighlightRevision ?? 0;
+        this.resultViewRevision = this.table.cellTextHighlightViewRevision ?? 0;
+        this.updateCellStyle(false);
+      }
+      return snapshot('cancelled');
+    };
+    if (generation !== this.searchGeneration) {
+      return snapshot('cancelled');
+    }
+    this.lastSearchWasAsync = true;
+    if (!str || columns?.length === 0) {
+      return snapshot('complete');
+    }
+    if (cancelled()) {
+      return snapshot('cancelled');
+    }
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    if (cancelled()) {
+      return snapshot('cancelled');
+    }
+    let sliceStart = Date.now();
+    let status: AsyncSearchResult['status'] = 'complete';
+    scan: for (let tableIndex = 0; tableIndex < plans.length; tableIndex++) {
+      const plan = plans[tableIndex];
+      const { table, parentRow } = plan;
+      const isTree = plan.snapshot.tree;
+      const ownsCurrent = () =>
+        this.releaseState === 'active' &&
+        generation === this.searchGeneration &&
+        !table.isReleased &&
+        (table.cellTextHighlightRevision ?? 0) === plan.snapshot.data;
+      const candidates = isTree ? this.asyncTreeCandidates(plan.columns, table) : undefined;
+      const columnCount = plan.columns?.length ?? plan.snapshot.cols;
+      let flatRow = 0;
+      let flatColumn = 0;
+      let lastMatchedNode: string | undefined;
+      while (true) {
+        if ((visitedCandidates & 127) === 0 && cancelled()) {
+          return snapshot('cancelled');
+        }
+        let col: number;
+        let row: number;
+        let value: unknown;
+        let indexNumber: number[] | undefined;
+        let node: any;
+        let fields: string[] | undefined;
+        let skip = false;
+        if (candidates) {
+          const next = candidates.next();
+          if (next.done) {
+            break;
+          }
+          ({ col, row, value, indexNumber, node, fields, skip = false } = next.value);
+        } else {
+          if (flatRow >= plan.snapshot.rows || !columnCount) {
+            break;
+          }
+          col = plan.columns?.[flatColumn] ?? flatColumn;
+          row = flatRow;
+          value = table.getCellValue(col, row);
+          if (++flatColumn >= columnCount) {
+            flatColumn = 0;
+            flatRow++;
+          }
+        }
+        if (!ownsCurrent()) {
+          return snapshot('cancelled');
+        }
+        visitedCandidates++;
+        if (!skip) {
+          scannedCells++;
+          const nodeKey = indexNumber?.join('.');
+          const matched = node
+            ? lastMatchedNode !== nodeKey &&
+              (fields === undefined || fields.length > 0 || this.treeQueryMethod !== defaultTreeQueryMethod) &&
+              this.treeQueryMethod(str, node, fields ?? this.fieldsToSearch, { table })
+            : (!this.skipHeader || isTree || !table.isHeader(col, row)) &&
+              this.queryMethod(str, value as string, { col, row, table });
+          if (!ownsCurrent()) {
+            return snapshot('cancelled');
+          }
+          if (matched) {
+            const range = isTree ? undefined : table.getCellRange(col, row);
+            if (!ownsCurrent()) {
+              return snapshot('cancelled');
+            }
+            const resultCol = range?.start.col ?? col;
+            const resultRow = range?.start.row ?? row;
+            const merged = range && (range.start.col !== range.end.col || range.start.row !== range.end.row);
+            const key = `${this.getTableId(table)}|${
+              indexNumber ? indexNumber.join('.') + ':' + col : resultCol + ':' + resultRow
+            }`;
+            if (!seen.has(key)) {
+              if (isTree) {
+                lastMatchedNode = nodeKey;
+              }
+              seen.add(key);
+              this.addQueryResult(
+                {
+                  col: resultCol,
+                  ...(isTree ? { indexNumber } : { row: resultRow, ...(merged ? { range } : {}) }),
+                  ...(value == null ? {} : { value: String(value) })
+                },
+                table,
+                isTree,
+                parentRow,
+                results
+              );
+              if (results.length >= maxResults) {
+                status =
+                  !isTree && flatRow >= plan.snapshot.rows && tableIndex === plans.length - 1 ? 'complete' : 'limited';
+                break scan;
+              }
+            }
+          }
+        }
+        if (Date.now() - sliceStart >= timeSliceMs) {
+          options.onProgress?.({ scannedCells, totalCells, matchedCells: results.length });
+          await this.yieldToMain();
+          if (cancelled()) {
+            return snapshot('cancelled');
+          }
+          sliceStart = Date.now();
+        }
+      }
+    }
+    if (cancelled()) {
+      return snapshot('cancelled');
+    }
+    this.queryStr = str;
+    this.isTree = this.isTreeTable(this.table);
+    this.treeIndex = this.isTree ? this.scannedTreeColumns.get(this.table) ?? this.getTreeCol(this.table) : 0;
+    this.publishResults(results, snapshots);
+    results = this.queryResult;
+    entries.forEach(entry => this.searchedTables.add(entry.table));
+    this.currentIndex = -1;
+    this.updateCellStyle();
+    if (cancelled()) {
+      return finishCancelled();
+    }
+    if (results.length && this.autoJump) {
+      this.next();
+      if (cancelled()) {
+        return finishCancelled();
+      }
+    }
+    this.callback?.({ queryStr: str, results }, this.table);
+    if (cancelled()) {
+      return finishCancelled();
+    }
+    options.onProgress?.({ scannedCells, totalCells, matchedCells: results.length });
+    if (cancelled()) {
+      return finishCancelled();
+    }
+    return { ...snapshot(status), index: this.currentIndex >= 0 ? this.currentIndex : results.length ? 0 : -1 };
+  }
+
+  private *asyncTreeCandidates(
+    columns: number[] | undefined,
+    table: IVTable = this.table
+  ): Generator<{
+    col: number;
+    row: number;
+    value?: unknown;
+    indexNumber?: number[];
+    node?: any;
+    fields?: string[];
+    skip?: boolean;
+  }> {
+    const columnSet = columns && new Set(columns);
+    const layoutMap = (table as any).internalProps?.layoutMap;
+    const headers: any[] | undefined = layoutMap?.headerObjects;
+    const headerIds: any[][] | undefined = layoutMap?._headerCellIds;
+    const fieldColumns = new Map<string, number | undefined>();
+    const selectedFields =
+      columnSet && Array.isArray(headers) && Array.isArray(headerIds) ? ([] as string[]) : undefined;
+    const preparation = { col: 0, row: 0, skip: true };
+    if (Array.isArray(headers) && Array.isArray(headerIds)) {
+      const firstHeaderIds = new Map<string, unknown>();
+      const firstColumnsById = new Map<unknown, number>();
+      for (const header of headers) {
+        // 与 getHeaderCellAddressByField 一致：重复字段只采用首个表头对象，即使它没有可见地址。
+        if (typeof header?.field === 'string' && !firstHeaderIds.has(header.field)) {
+          firstHeaderIds.set(header.field, header.id);
+        }
+        yield preparation;
+      }
+      for (let row = 0; row < headerIds.length; row++) {
+        const ids = headerIds[row];
+        for (let col = 0; col < ids.length; col++) {
+          if (!firstColumnsById.has(ids[col])) {
+            firstColumnsById.set(
+              ids[col],
+              layoutMap.transpose ? row : col + (layoutMap.leftRowSeriesNumberColumnCount ?? 0)
+            );
+          }
+          // 映射准备自身也参与分片，不能在第一个数据候选之前形成整块同步预处理。
+          yield preparation;
+        }
+      }
+      for (const [field, id] of firstHeaderIds) {
+        const col = firstColumnsById.get(id);
+        fieldColumns.set(field, col);
+        if (col !== undefined && columnSet?.has(col)) {
+          selectedFields?.push(field);
+        }
+        yield preparation;
+      }
+    }
+    const resolveColumn = (field: string) => {
+      if (!fieldColumns.has(field) && !(Array.isArray(headers) && Array.isArray(headerIds))) {
+        const col = this.getHeaderCellAddressByField(table, field)?.col;
+        // 未映射的业务元数据不进入缓存，空间只随实际表头字段增长。
+        if (col !== undefined) {
+          fieldColumns.set(field, col);
+        }
+        return col;
+      }
+      return fieldColumns.get(field);
+    };
+    let treeCol = 0;
+    let leafCol = 0;
+    const columnStack = [{ columns: (table.options.columns ?? []) as any[], index: 0 }];
+    while (columnStack.length) {
+      const frame = columnStack[columnStack.length - 1];
+      if (frame.index >= frame.columns.length) {
+        columnStack.pop();
+        continue;
+      }
+      const column = frame.columns[frame.index++];
+      if (Array.isArray(column?.columns) && column.columns.length) {
+        columnStack.push({ columns: column.columns, index: 0 });
+      } else {
+        if (column?.tree) {
+          treeCol = typeof column.field === 'string' ? resolveColumn(column.field) ?? leafCol : leafCol;
+          break;
+        }
+        leafCol++;
+      }
+      yield preparation;
+    }
+    this.scannedTreeColumns.set(table, treeCol);
+    const childrenKey = (table as any).options?.childrenKey || 'children';
+    const stack = [{ nodes: this.getTableRecords(table), index: 0, path: [] as number[] }];
+    while (stack.length) {
+      const frame = stack[stack.length - 1];
+      if (frame.index >= frame.nodes.length) {
+        stack.pop();
+        continue;
+      }
+      const index = frame.index++;
+      const node = frame.nodes[index];
+      if (!node || typeof node !== 'object') {
+        yield preparation;
+        continue;
+      }
+      const indexNumber = [...frame.path, index];
+      const fields = this.fieldsToSearch.length
+        ? this.fieldsToSearch
+        : selectedFields && selectedFields.length <= 1
+        ? // 零/单字段范围不存在顺序歧义，直接读取选定字段，不枚举宽节点的其余属性。
+          selectedFields.filter(field => Object.prototype.propertyIsEnumerable.call(node, field))
+        : Object.keys(node);
+      let yielded = false;
+      const scopedFields: string[] = [];
+      for (const field of fields) {
+        const col = resolveColumn(field);
+        if (
+          (this.fieldsToSearch.length || field !== childrenKey) &&
+          col !== undefined &&
+          (!columnSet || columnSet.has(col))
+        ) {
+          yielded = true;
+          scopedFields.push(field);
+          yield { col, row: 0, value: node[field], indexNumber };
+        } else {
+          // 限定范围之外的字段也逐步返回控制权，避免大节点字段枚举躲过时间预算。
+          yield preparation;
+        }
+      }
+      // 自定义节点匹配保留树列回退，坐标去重由调用方统一处理。
+      if (!columnSet || columnSet.has(treeCol)) {
+        yielded = true;
+        yield { col: treeCol, row: 0, indexNumber, node, fields: columnSet ? scopedFields : undefined };
+      }
+      if (!yielded) {
+        yield { col: treeCol, row: 0, skip: true };
+      }
+      if (Array.isArray(node[childrenKey]) && node[childrenKey].length) {
+        stack.push({ nodes: node[childrenKey], index: 0, path: indexNumber });
+      }
+    }
+  }
+
+  arrangeCustomCellStyle(resultItem: QueryResultItem, highlight = true, customStyleId = HighlightStyleId) {
+    if (this.releaseState !== 'active' || this.highlightMode === 'none') {
+      return;
+    }
     this.setSearchCellStyle(resultItem, highlight ? customStyleId : undefined);
   }
 
-  updateCellStyle(highlight: boolean = true) {
+  updateCellStyle(highlight = true, targetTables?: IVTable[]) {
+    if (
+      this.releaseState === 'released' ||
+      (highlight && this.releaseState !== 'active') ||
+      this.highlightMode === 'none'
+    ) {
+      return;
+    }
     this.pruneUnavailableResults();
-    if (!highlight) {
-      this.getResultTables().forEach(table => {
-        const positionsToRefresh = this.clearSearchCellStyles(table);
-        positionsToRefresh.forEach(position => this.refreshCellStyle(table, position));
-        table.scenegraph.updateNextFrame();
-      });
-      return;
-    }
-    if (!this.queryResult) {
-      return;
-    }
-
-    const resultTables = this.getResultTables();
-    resultTables.forEach(table => {
-      if (!table.hasCustomCellStyle(HighlightStyleId)) {
-        table.registerCustomCellStyle(HighlightStyleId, this.highlightCellStyle as any);
-      }
-      if (!table.hasCustomCellStyle(FocusHighlightStyleId)) {
-        table.registerCustomCellStyle(FocusHighlightStyleId, this.focusHighlightCellStyle as any);
-      }
-      const positionsToRefresh = this.clearSearchCellStyles(table);
-      positionsToRefresh.forEach(position => this.refreshCellStyle(table, position));
-    });
-
-    for (let i = 0; i < this.queryResult.length; i++) {
-      const resultItem = this.queryResult[i];
-      const table = this.getResultTable(resultItem);
-      const position = this.getResultCellPosition(resultItem);
-      if (!table || !position || !(table as any).customCellStylePlugin) {
+    const generation = this.searchGeneration;
+    const tables = targetTables ?? this.getResultTables();
+    for (const table of tables) {
+      const revision = table.cellTextHighlightRevision ?? 0;
+      if (!this.ownsStyleUpdate(table, generation, revision)) {
         continue;
       }
-      this.arrangeSearchCellStyle(table, position, HighlightStyleId);
-      this.refreshCellStyle(table, position);
-    }
-
-    if (this.currentIndex >= 0 && this.currentIndex < this.queryResult.length) {
-      const resultItem = this.queryResult[this.currentIndex];
-      const table = this.getResultTable(resultItem);
-      const position = this.getResultCellPosition(resultItem);
-      if (table && position && (table as any).customCellStylePlugin) {
-        this.arrangeSearchCellStyle(table, position, FocusHighlightStyleId);
-        this.refreshCellStyle(table, position);
+      if (highlight) {
+        if (!table.hasCustomCellStyle(HighlightStyleId)) {
+          table.registerCustomCellStyle(HighlightStyleId, this.highlightCellStyle as any);
+        }
+        if (!this.ownsStyleUpdate(table, generation, revision)) {
+          return;
+        }
+        if (!table.hasCustomCellStyle(FocusHighlightStyleId)) {
+          table.registerCustomCellStyle(FocusHighlightStyleId, this.focusHighlightCellStyle as any);
+        }
+      }
+      if (!this.clearRenderedCellStyles(table, generation, revision)) {
+        return;
       }
     }
-    resultTables.forEach(table => {
-      table.scenegraph.updateNextFrame();
+    if (highlight) {
+      for (const item of this.queryResult) {
+        const table = this.getResultTable(item);
+        const position = this.getResultCellPosition(item);
+        if (!table || !position || !table.customCellStylePlugin) {
+          continue;
+        }
+        const revision = table.cellTextHighlightRevision ?? 0;
+        if (!this.ownsStyleUpdate(table, generation, revision)) {
+          return;
+        }
+        this.arrangeSearchCellStyle(table, position, HighlightStyleId);
+        if (!this.refreshStyledPosition(table, position, generation, revision)) {
+          return;
+        }
+      }
+      const item = this.queryResult[this.currentIndex];
+      if (item) {
+        const table = this.getResultTable(item);
+        const position = this.getResultCellPosition(item);
+        if (table && position && table.customCellStylePlugin) {
+          const revision = table.cellTextHighlightRevision ?? 0;
+          if (!this.ownsStyleUpdate(table, generation, revision)) {
+            return;
+          }
+          this.arrangeSearchCellStyle(table, position, FocusHighlightStyleId);
+          if (!this.refreshStyledPosition(table, position, generation, revision)) {
+            return;
+          }
+        }
+      }
+    }
+    tables.forEach(table => {
+      if (this.isTableAvailable(table)) {
+        table.scenegraph.updateNextFrame();
+      }
     });
   }
 
-  private jumpToResult(resultItem: typeof this.queryResult[number]): void {
+  private jumpToResult(resultItem: QueryResultItem): void {
     const table = this.getResultTable(resultItem);
     if (!table) {
       return;
@@ -982,7 +1689,21 @@ export class SearchComponent {
   }
 
   next() {
+    if (this.releaseState !== 'active') {
+      return { index: 0, results: [] };
+    }
+    if (this.hasStaleResults()) {
+      this.clear();
+    }
+    const generation = this.searchGeneration;
     this.syncNewSearchTables();
+    if (this.releaseState !== 'active' || generation !== this.searchGeneration) {
+      return { index: this.currentIndex, results: this.queryResult };
+    }
+    if (this.hasStaleResults()) {
+      this.clear();
+      return { index: 0, results: this.queryResult };
+    }
     this.pruneUnavailableResults(1);
     if (!this.queryResult.length) {
       return {
@@ -999,10 +1720,15 @@ export class SearchComponent {
     const currentResult = this.queryResult[this.currentIndex];
 
     this.jumpToResult(currentResult);
+    if (this.releaseState !== 'active' || generation !== this.searchGeneration) {
+      return { index: this.currentIndex, results: this.queryResult };
+    }
     if (previousResult) {
       this.arrangeCustomCellStyle(previousResult, true, HighlightStyleId);
     }
-    this.arrangeCustomCellStyle(currentResult, true, FocusHighlightStyleId);
+    if (this.releaseState === 'active' && generation === this.searchGeneration) {
+      this.arrangeCustomCellStyle(currentResult, true, FocusHighlightStyleId);
+    }
 
     return {
       index: this.currentIndex,
@@ -1011,7 +1737,21 @@ export class SearchComponent {
   }
 
   prev() {
+    if (this.releaseState !== 'active') {
+      return { index: 0, results: [] };
+    }
+    if (this.hasStaleResults()) {
+      this.clear();
+    }
+    const generation = this.searchGeneration;
     this.syncNewSearchTables();
+    if (this.releaseState !== 'active' || generation !== this.searchGeneration) {
+      return { index: this.currentIndex, results: this.queryResult };
+    }
+    if (this.hasStaleResults()) {
+      this.clear();
+      return { index: 0, results: this.queryResult };
+    }
     this.pruneUnavailableResults(-1);
     if (!this.queryResult.length) {
       return {
@@ -1029,10 +1769,15 @@ export class SearchComponent {
     const currentResult = this.queryResult[this.currentIndex];
 
     this.jumpToResult(currentResult);
+    if (this.releaseState !== 'active' || generation !== this.searchGeneration) {
+      return { index: this.currentIndex, results: this.queryResult };
+    }
     if (previousResult) {
       this.arrangeCustomCellStyle(previousResult, true, HighlightStyleId);
     }
-    this.arrangeCustomCellStyle(currentResult, true, FocusHighlightStyleId);
+    if (this.releaseState === 'active' && generation === this.searchGeneration) {
+      this.arrangeCustomCellStyle(currentResult, true, FocusHighlightStyleId);
+    }
 
     return {
       index: this.currentIndex,
@@ -1257,6 +2002,9 @@ export class SearchComponent {
     targetTable: IVTable = this.table,
     parentBodyRowIndex?: number
   ) {
+    if (this.releaseState !== 'active' || !this.isTableAvailable(targetTable)) {
+      return;
+    }
     if (Array.isArray(params.IndexNumber)) {
       const indexNumbers = [...params.IndexNumber];
       const { bodyIndex: finalBodyIndex, hierarchyChanged } = this.getTreeBodyIndex(targetTable, indexNumbers);
@@ -1309,6 +2057,7 @@ export class SearchComponent {
       }
     }
   }
+
   getBodyRowIndexByRecordIndex(index: number | number[], targetTable: IVTable = this.table): number {
     if (Array.isArray(index) && index.length === 1) {
       index = index[0];
@@ -1324,17 +2073,46 @@ export class SearchComponent {
     }
     return -1;
   }
+  private hasStaleResults(): boolean {
+    if (
+      this.resultDataRevision !== (this.table.cellTextHighlightRevision ?? 0) ||
+      (!this.isTree && this.resultViewRevision !== (this.table.cellTextHighlightViewRevision ?? 0))
+    ) {
+      return true;
+    }
+    for (const [table, snapshot] of this.resultSnapshots) {
+      // 已关闭/释放的子表由上游按结果身份裁剪，不清掉其余表中的有效命中。
+      if (
+        this.isTableAvailable(table) &&
+        ((table.cellTextHighlightRevision ?? 0) !== snapshot.data ||
+          (!snapshot.tree && (table.cellTextHighlightViewRevision ?? 0) !== snapshot.view))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   clear() {
-    // reset highlight cell style
-    this.updateCellStyle(false);
+    if (this.releaseState === 'released') {
+      return;
+    }
+    const tables = this.getResultTables();
+    this.cancelSearch();
+    this.queryStateVersion++;
     this.queryStr = '';
     this.queryResult = [];
+    this.currentIndex = -1;
     this.resultTableMap = new WeakMap<object, IVTable>();
     this.resultTreeMap = new WeakMap<object, boolean>();
     this.resultParentRowMap = new WeakMap<object, number>();
     this.resultTables.clear();
     this.searchedTables.clear();
-    this.currentIndex = -1;
+    this.resultSnapshots.clear();
+    this.lastSearchWasAsync = false;
+    this.resultDataRevision = this.table.cellTextHighlightRevision ?? 0;
+    this.resultViewRevision = this.table.cellTextHighlightViewRevision ?? 0;
+    this.updateCellStyle(false, tables);
   }
 }
 

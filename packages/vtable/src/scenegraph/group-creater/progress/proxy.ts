@@ -747,7 +747,13 @@ export class SceneProxy {
   }
 
   updateCellGroupContent(cellGroup: Group) {
-    if (!cellGroup.needUpdate || cellGroup.role !== 'cell') {
+    if (
+      cellGroup.role !== 'cell' ||
+      (!cellGroup.needUpdate &&
+        ((((cellGroup as any)._vtableTextHighlightRevision ?? 0) === this.table.cellTextHighlightRenderRevision &&
+          !(cellGroup as any)._vtableTextHighlightLayoutDirty) ||
+          !this.table.isCellTextHighlightVisible(cellGroup.col, cellGroup.row)))
+    ) {
       return cellGroup;
     }
 

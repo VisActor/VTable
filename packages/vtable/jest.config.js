@@ -17,9 +17,14 @@ module.exports = {
       tsconfig: {
         resolveJsonModule: true,
         esModuleInterop: true,
+        baseUrl: __dirname,
         paths: {
           ...require('./tsconfig.json').compilerOptions.paths,
-          '@visactor/vtable-editors': ['../vtable-editors/src/index.ts']
+          '@visactor/vtable': ['./src/index.ts'],
+          '@visactor/vtable/es/*': ['./src/*'],
+          '@visactor/vtable-editors': ['../vtable-editors/src/index.ts'],
+          '@visactor/vtable-plugins': ['../vtable-plugins/src/index.ts'],
+          '@src/*': ['./src/*']
         }
       }
     },
@@ -47,6 +52,7 @@ module.exports = {
   },
   cacheDirectory: '<rootDir>/.jest-cache',
   moduleNameMapper: {
+    '^@visactor/vtable$': '<rootDir>/src/index.ts',
     'd3-color': path.resolve(__dirname, './node_modules/d3-color/dist/d3-color.min.js'),
     'd3-array': path.resolve(process.cwd(), './node_modules/d3-array/dist/d3-array.min.js'),
     'd3-geo': path.resolve(__dirname, './node_modules/d3-geo/dist/d3-geo.min.js'),

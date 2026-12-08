@@ -17,9 +17,15 @@ import { breakString } from './break-string';
 import { CUSTOM_CONTAINER_NAME } from '../component/custom';
 import { getTargetCell } from '../../event/util';
 import { TABLE_EVENT_TYPE } from '../../core/TABLE_EVENT_TYPE';
+import { createHighlightText, decorateInlineHighlight } from './text-highlight';
 // import { createLine } from '@src/vrender';
 
 type CellTextMark = Text | RichText;
+
+/** 保留原生整行文本与排版，贡献器只绘制关键词装饰。 */
+function createNativeText(cellGroup: Group, table: BaseTableAPI, attribute: any, rawText: unknown): Text {
+  return createHighlightText(cellGroup, table, attribute, rawText);
+}
 
 export function insertTextBeforeCellIcons<T extends CellTextMark>(cellGroup: Group, textMark: T): T {
   const insertableTextMark = getInsertableTextMark(cellGroup, textMark);
@@ -148,9 +154,16 @@ export function createCellContent(
         keepCenterInLine: true
         // _debug_bounds: true
       };
-      const wrapText = new Text(cellTheme.text ? (Object.assign({}, cellTheme.text, attribute) as any) : attribute);
+      const wrapText = createNativeText(
+        cellGroup,
+        table,
+        cellTheme.text ? Object.assign({}, cellTheme.text, attribute) : attribute,
+        textStr
+      );
       wrapText.name = 'text';
-      (wrapText as any).textBaseline = textBaseline;
+      if (wrapText instanceof Text) {
+        (wrapText as any).textBaseline = textBaseline;
+      }
 
       // const height = cellHeight - (padding[0] + padding[2]);
       // const line = createLine({
@@ -336,7 +349,12 @@ export function createCellContent(
         dx: (textAlign === 'left' ? (!contentLeftIcons.length ? hierarchyOffset : 0) : 0) + _contentOffset,
         keepCenterInLine: true
       };
-      const wrapText = new Text(cellTheme.text ? (Object.assign({}, cellTheme.text, attribute) as any) : attribute);
+      const wrapText = createNativeText(
+        cellGroup,
+        table,
+        cellTheme.text ? Object.assign({}, cellTheme.text, attribute) : attribute,
+        textStr
+      );
       wrapText.name = 'text';
       textMark = wrapText;
     } else {
@@ -368,6 +386,7 @@ export function createCellContent(
         // textBaseline: textBaseline as any,
       });
       text.name = 'text';
+      decorateInlineHighlight(cellGroup, table, text, textStr);
       textMark = text;
       text.bindIconEvent();
 
@@ -713,20 +732,28 @@ export function updateCellContentWidth(
   let contentHeight: number;
   if (textMark instanceof Text) {
     oldTextHeight = textMark.AABBBounds.height();
-    textMark.setAttribute(
-      'maxLineWidth',
+    const maxLineWidth =
       distWidth -
-        leftIconWidth -
-        rightIconWidth -
-        (padding[1] + padding[3]) -
-        (textMark.attribute.dx ?? 0) -
-        (scene.table.theme._contentOffset ?? 0)
-    );
+      leftIconWidth -
+      rightIconWidth -
+      (padding[1] + padding[3]) -
+      (textMark.attribute.dx ?? 0) -
+      (scene.table.theme._contentOffset ?? 0);
+    if ((textMark as any)._vtableTextHighlightUpdate) {
+      (textMark as any)._vtableTextHighlightUpdate({ maxLineWidth });
+    } else {
+      textMark.setAttribute('maxLineWidth', maxLineWidth);
+    }
     // contentWidth = textMark.AABBBounds.width();
     contentHeight = textMark.AABBBounds.height();
   } else if (textMark instanceof RichText) {
     oldTextHeight = textMark.AABBBounds.height();
-    textMark.setAttribute('width', distWidth - leftIconWidth - rightIconWidth - (padding[1] + padding[3]));
+    const width = distWidth - leftIconWidth - rightIconWidth - (padding[1] + padding[3]);
+    if ((textMark as any)._vtableTextHighlight) {
+      (textMark as any)._vtableTextHighlightUpdate({ width });
+    } else {
+      textMark.setAttribute('width', width);
+    }
     // contentWidth = textMark.AABBBounds.width();
     contentHeight = textMark.AABBBounds.height();
   } else if (cellContent) {
@@ -846,13 +873,18 @@ export function updateCellContentHeight(
   const textMark = cellGroup.getChildByName('text');
 
   if (textMark instanceof Text && !autoRowHeight) {
-    textMark.setAttributes({
-      heightLimit: table.options.customConfig?.limitContentHeight === false ? -1 : newHeight
-    } as any);
+    const attributes = { heightLimit: table.options.customConfig?.limitContentHeight === false ? -1 : newHeight };
+    if ((textMark as any)._vtableTextHighlightUpdate) {
+      (textMark as any)._vtableTextHighlightUpdate(attributes);
+    } else {
+      textMark.setAttributes(attributes as any);
+    }
   } else if (textMark instanceof RichText && !autoRowHeight) {
-    textMark.setAttributes({
-      height: newHeight
-    });
+    if ((textMark as any)._vtableTextHighlight) {
+      (textMark as any)._vtableTextHighlightUpdate({ height: newHeight });
+    } else {
+      textMark.setAttributes({ height: newHeight });
+    }
   } else if (cellGroup.getChildByName('content')) {
     const cellContent = cellGroup.getChildByName('content') as CellContent;
     cellContent.updateHeight(newHeight);

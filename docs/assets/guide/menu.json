@@ -274,8 +274,7 @@
             "zh": "甘特图缩放滚动条",
             "en": "Gantt DataZoomAxis Scrollbar"
           }
-        }
-        ,
+        },
         {
           "path": "gantt_baseline",
           "title": {
@@ -964,6 +963,13 @@
           "title": {
             "zh": "聚焦高亮",
             "en": "Focus Highlight"
+          }
+        },
+        {
+          "path": "search-highlight",
+          "title": {
+            "zh": "关键字搜索高亮",
+            "en": "Keyword Search Highlight"
           }
         },
         {

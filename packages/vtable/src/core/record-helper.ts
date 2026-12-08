@@ -178,6 +178,13 @@ export function listTableChangeCellValue(
       table.scenegraph.updateRowHeight(row, newHeight - oldHeight);
     }
     const changedValue = table.getCellOriginValue(col, row);
+    if (oldValue !== changedValue) {
+      if (!table.isHeader(col, row)) {
+        table._markSourceViewMutation();
+      }
+      // 数据版本不能依赖可关闭的业务事件，静默写入也会使搜索快照失效。
+      table.invalidateCellTextHighlights();
+    }
     if (oldValue !== changedValue && triggerEvent) {
       const changeValue = {
         col,
@@ -215,6 +222,9 @@ export async function listTableChangeCellValues(
   shouldCancel?: () => boolean
 ): Promise<boolean[][]> {
   const changedCellResults: boolean[][] = [];
+  let hasChangedCells = false;
+  let invalidatedCurrentChunk = false;
+  let hadHighlightInvalidation = false;
   let pasteColEnd = startCol;
   let pasteRowEnd = startRow;
   // const rowCount = values.length;
@@ -321,6 +331,8 @@ export async function listTableChangeCellValues(
       } else if (workOnEditableCell === false) {
         isCanChange = true;
       } else {
+        // 编辑器获取及同步校验也会调用业务代码，可能在两次实际写入之间启动新查询。
+        invalidatedCurrentChunk = false;
         if (table.isHasEditorDefine(startCol + j, startRow + i)) {
           const editor = table.getEditor(startCol + j, startRow + i);
           const oldValue = oldValues[i][j];
@@ -332,6 +344,8 @@ export async function listTableChangeCellValues(
             if (shouldCancel?.()) {
               return changedCellResults;
             }
+            // 校验让出主线程后可能启动了新搜索，后续实际写入必须再次更新版本。
+            invalidatedCurrentChunk = false;
             isCanChange =
               validateResult === true || validateResult === 'validate-exit' || validateResult === 'validate-not-exit';
           } else {
@@ -353,6 +367,7 @@ export async function listTableChangeCellValues(
         // const oldValue = table.getCellOriginValue(startCol + j, startRow + i);
         const beforeChangeValue = beforeChangeValues[i][j];
         const oldValue = oldValues[i][j];
+        const currentValue = table.getCellOriginValue(startCol + j, startRow + i);
         if (table.isHeader(startCol + j, startRow + i)) {
           table.internalProps.layoutMap.updateColumnTitle(startCol + j, startRow + i, value as string);
         } else {
@@ -366,9 +381,23 @@ export async function listTableChangeCellValues(
           );
           if (isPromise(changeResult)) {
             await changeResult;
+            // 异步写入期间可能启动新搜索，恢复后必须重新失效当前片段。
+            invalidatedCurrentChunk = false;
           }
         }
         const changedValue = table.getCellOriginValue(startCol + j, startRow + i);
+        if (currentValue !== changedValue) {
+          hasChangedCells = true;
+          if (!table.isHeader(startCol + j, startRow + i)) {
+            table._markSourceViewMutation();
+          }
+          if (!invalidatedCurrentChunk) {
+            // 回调可自行注销贡献器，收尾判断必须保留调用前的重入可能性。
+            hadHighlightInvalidation ||= table.hasCellTextHighlight;
+            table.invalidateCellTextHighlights();
+            invalidatedCurrentChunk = true;
+          }
+        }
         if (oldValue !== changedValue && triggerEvent) {
           const changeValue = {
             col: startCol + j,
@@ -427,6 +456,7 @@ export async function listTableChangeCellValues(
     }
   }
 
+  const sourceViewMutation = table._getSourceViewMutation();
   if (cellUpdateType === 'group') {
     (table.dataSource as CachedDataSource).updateRecordsForGroup([], []);
   }
@@ -434,6 +464,14 @@ export async function listTableChangeCellValues(
   if (cellUpdateType === 'sort' || cellUpdateType === 'group') {
     (table.dataSource as any).sortedIndexMap.clear();
     sortRecords(table);
+    if (hasChangedCells && (cellUpdateType === 'group' || !table.dataSource.dataConfig?.filterRules?.length)) {
+      // 内部已经完成重排；单独排序未重放筛选时仍保留筛选积压。
+      table._consumeSourceViewMutation(sourceViewMutation);
+    }
+    if (hasChangedCells) {
+      // 单元格事件可同步启动搜索，随后发生的排序或分组重排也必须使其失效。
+      table.invalidateCellTextHighlights();
+    }
     table.refreshRowColCount();
     table.internalProps.layoutMap.clearCellRangeMap();
     // 更新整个场景树
@@ -484,6 +522,10 @@ export async function listTableChangeCellValues(
   }
 
   table.scenegraph.updateNextFrame();
+  if (hasChangedCells && hadHighlightInvalidation && !triggerEvent && noTriggerChangeCellValuesEvent) {
+    // 贡献器失效回调也可能在首个写入后启动查询；静默批次结束时统一撤销其中间快照。
+    table.invalidateCellTextHighlights();
+  }
   return changedCellResults;
 }
 

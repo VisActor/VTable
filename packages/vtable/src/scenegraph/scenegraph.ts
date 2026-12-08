@@ -12,6 +12,7 @@ import {
   type Stage,
   type Text,
   setPoptipTheme,
+  vglobal,
   registerForVrender
 } from '@src/vrender';
 import { createStageFromVRenderApp } from '../vrender-app';
@@ -149,6 +150,9 @@ export class Scenegraph {
   component: TableComponent;
   stage: IStage;
   stageOwned: boolean = true;
+  private textHighlightEverUsed = false;
+  private textHighlightViewKey = '';
+  private textHighlightRenderHook?: { stage: IStage; callback: () => void };
   releaseVRenderAppRef?: () => void;
   table: BaseTableAPI;
   isPivot: boolean;
@@ -250,6 +254,7 @@ export class Scenegraph {
     this.stage = stage;
     this.stageOwned = stageOwned;
     this.releaseVRenderAppRef = releaseAppRef;
+    this.attachTextHighlightRenderHook();
 
     this.stage.defaultLayer.setTheme({
       group: {
@@ -515,8 +520,21 @@ export class Scenegraph {
   releaseStage() {
     this.clear = true;
     this._needUpdateContainer = false;
+    this.detachTextHighlightRenderHook();
     const releaseAppRef = this.releaseVRenderAppRef;
     this.releaseVRenderAppRef = undefined;
+    const service = this.stage?.pluginService as any;
+    // 自动贡献器的缓存可长于 stage 生命周期，仅清理仍属于本 stage 的插件。
+    const ownedPlugins: any[] =
+      this.stageOwned && service
+        ? [
+            ...new Set([
+              ...(service.autoEnablePlugins?.getContributions() ?? []),
+              ...(service.onRegisterPlugin ?? []),
+              ...(service.onStartupFinishedPlugin ?? [])
+            ])
+          ].filter((plugin: any) => plugin.pluginService === service)
+        : [];
 
     try {
       if (this.stageOwned) {
@@ -529,6 +547,21 @@ export class Scenegraph {
         tableGroup?.release?.(true);
       }
     } finally {
+      ownedPlugins.forEach(plugin => {
+        if (plugin.name === 'RichTextEditPlugin') {
+          // 当前依赖的 deactivate 错把移除写成再次添加，补齐键盘与编辑模块释放。
+          plugin.editModule?.release?.();
+          if (plugin.handleKeyDown) {
+            vglobal.removeEventListener('keydown', plugin.handleKeyDown);
+          }
+          if (plugin.editModule?.handleKeyDown) {
+            vglobal.removeEventListener('keydown', plugin.editModule.handleKeyDown);
+          }
+        }
+        if (plugin.pluginService === service) {
+          plugin.pluginService = undefined;
+        }
+      });
       releaseAppRef?.();
     }
   }
@@ -768,6 +801,110 @@ export class Scenegraph {
     this.resetAllSelectComponent();
 
     this.stage.renderNextFrame();
+  }
+
+  /** 与 stage 参数回调分开注册，借用 stage 或自定义 renderOption 时也不能丢失补刷。 */
+  private attachTextHighlightRenderHook() {
+    if (this.textHighlightRenderHook?.stage === this.stage) {
+      return;
+    }
+    this.detachTextHighlightRenderHook();
+    const callback = () => this.updateVisibleTextHighlights();
+    this.stage.hooks.beforeRender.tap('vtable-text-highlight', callback);
+    this.textHighlightRenderHook = { stage: this.stage, callback };
+  }
+
+  private detachTextHighlightRenderHook() {
+    const hook = this.textHighlightRenderHook;
+    if (hook) {
+      // 同一 stage 可供多个表格使用，只移除本实例注册的函数。
+      hook.stage.hooks.beforeRender.unTap('vtable-text-highlight', hook.callback);
+      this.textHighlightRenderHook = undefined;
+    }
+  }
+
+  /** 焦点变化只标记现有缓存片段，合并范围再大也不枚举其全部逻辑坐标。 */
+  markCellTextHighlightRangesDirty(ranges: CellRange[]): void {
+    if (!ranges.length || !this.tableGroup) {
+      return;
+    }
+    const visit = (node: Group) => {
+      if (node.role === 'cell') {
+        if (
+          ranges.some(
+            range =>
+              node.col >= range.start.col &&
+              node.col <= range.end.col &&
+              node.row >= range.start.row &&
+              node.row <= range.end.row
+          )
+        ) {
+          (node as any)._vtableTextHighlightRevision = -1;
+        }
+        // 单元格内部可能有业务自定义图元，不能把它们当作缓存片段遍历。
+        return;
+      }
+      node.forEachChildren?.((child: Group) => visit(child));
+    };
+    visit(this.tableGroup);
+    this.textHighlightViewKey = '';
+  }
+
+  /** 滚动位置提交后、真正绘制前，只补齐进入视口的过期文本节点。 */
+  private updateVisibleTextHighlights() {
+    const table = this.table;
+    if (table.hasCellTextHighlight) {
+      this.textHighlightEverUsed = true;
+    }
+    if (!this.textHighlightEverUsed || !this.proxy || this.clear || table.isReleased) {
+      return;
+    }
+    const rows = table.getBodyVisibleRowRange();
+    const cols = table.getBodyVisibleColRange();
+    if (!rows || !cols) {
+      return;
+    }
+    const revision = table.cellTextHighlightRenderRevision;
+    const key =
+      `${rows.rowStart}|${rows.rowEnd}|${cols.colStart}|${cols.colEnd}|${revision}|` +
+      `${table.cellTextHighlightGeometryRevision}|${table.frozenRowCount}|${table.frozenColCount}|` +
+      `${table.bottomFrozenRowCount}|${table.rightFrozenColCount}`;
+    if (key === this.textHighlightViewKey) {
+      return;
+    }
+    this.textHighlightViewKey = key;
+    const visibleRows = new Set<number>();
+    const visibleCols = new Set<number>();
+    for (let row = rows.rowStart; row <= rows.rowEnd; row++) {
+      visibleRows.add(row);
+    }
+    for (let row = 0; row < table.frozenRowCount; row++) {
+      visibleRows.add(row);
+    }
+    for (let row = table.rowCount - table.bottomFrozenRowCount; row < table.rowCount; row++) {
+      visibleRows.add(row);
+    }
+    for (let col = cols.colStart; col <= cols.colEnd; col++) {
+      visibleCols.add(col);
+    }
+    for (let col = 0; col < table.frozenColCount; col++) {
+      visibleCols.add(col);
+    }
+    for (let col = table.colCount - table.rightFrozenColCount; col < table.colCount; col++) {
+      visibleCols.add(col);
+    }
+    visibleCols.forEach(col =>
+      visibleRows.forEach(row => {
+        const cell = this.getCell(col, row);
+        if (
+          cell.role === 'cell' &&
+          (((cell as any)._vtableTextHighlightRevision ?? 0) !== revision ||
+            (cell as any)._vtableTextHighlightLayoutDirty)
+        ) {
+          this.updateCellContent(col, row);
+        }
+      })
+    );
   }
   resetAllSelectComponent() {
     if (
@@ -2712,7 +2849,15 @@ export class Scenegraph {
     if (this.clear) {
       return undefined;
     }
-    return updateCell(col, row, this.table, undefined, undefined, forceFastUpdate);
+    const cell = updateCell(col, row, this.table, undefined, undefined, forceFastUpdate);
+    if (cell) {
+      (cell as any)._vtableTextHighlightLayoutDirty = false;
+      (cell as any)._vtableTextHighlightRevision =
+        this.table.hasCellTextHighlight && !this.table.isCellTextHighlightVisible(col, row)
+          ? -1
+          : this.table.cellTextHighlightRenderRevision;
+    }
+    return cell;
   }
 
   setPixelRatio(pixelRatio: number) {

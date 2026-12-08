@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@visactor/vtable-search",
+      "comment": "Add cancellable, time-sliced search with result limits and safe lifecycle handling.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@visactor/vtable-search",
+  "email": "nikoohp@outlook.com"
+}

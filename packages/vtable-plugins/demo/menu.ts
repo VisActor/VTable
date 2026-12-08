@@ -1,5 +1,9 @@
 export const menus = [
   {
+    path: 'search-highlight',
+    name: 'search-highlight'
+  },
+  {
     path: 'carousel-animation',
     name: '(deprecated)carousel-animation'
   },
