@@ -179,15 +179,12 @@ export class SearchComponent {
       this.table.registerCustomCellStyle(HighlightStyleId, this.highlightCellStyle as any);
       this.table.registerCustomCellStyle(FocusHighlightStyleId, this.focusHighlightCellStyle as any);
     }
-    // 数据或排序变化使旧坐标失效；只清除查询状态，不干预业务样式。
+    // 数据或排序变化使旧坐标失效；统一撤回查询和搜索覆盖层，保留业务样式。
     if (typeof this.table.on === 'function') {
       for (const event of ['before_update_option', 'after_sort', 'change_cell_value', 'change_cell_values'] as const) {
         this.lifecycleListeners.push(
           this.table.on(event, () => {
-            this.cancelSearch();
-            this.queryResult = [];
-            this.queryStr = '';
-            this.currentIndex = -1;
+            this.clear();
           })
         );
       }
@@ -2112,6 +2109,15 @@ export class SearchComponent {
     this.lastSearchWasAsync = false;
     this.resultDataRevision = this.table.cellTextHighlightRevision ?? 0;
     this.resultViewRevision = this.table.cellTextHighlightViewRevision ?? 0;
+    if (this.highlightMode === 'none') {
+      return;
+    }
+    // 先撤回全部旧表的搜索样式，再绘制；重入查询后已脱离集合的子表也不会遗漏。
+    for (const table of tables) {
+      if (this.isTableAvailable(table)) {
+        this.clearSearchCellStyles(table).forEach(position => this.queueStyleRefresh(table, position));
+      }
+    }
     this.updateCellStyle(false, tables);
   }
 }
