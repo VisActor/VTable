@@ -294,36 +294,24 @@ async function moveCell(
   }
 }
 
-function updatePartRowPosition(startRow: number, endRow: number, direction: 'up' | 'down', proxy: SceneProxy) {
-  // row header group
-  for (let col = 0; col < proxy.table.frozenColCount; col++) {
-    const colGroup = proxy.table.scenegraph.getColGroup(col);
-    if (!colGroup) {
-      continue;
-    }
-    for (let row = startRow; row <= endRow; row++) {
-      updateCellGroupPosition(colGroup, direction, proxy);
-    }
-  }
-  // right frozen group
-  for (let col = proxy.table.colCount - proxy.table.rightFrozenColCount; col < proxy.table.colCount; col++) {
-    const colGroup = proxy.table.scenegraph.getColGroup(col);
-    if (!colGroup) {
-      continue;
-    }
-    for (let row = startRow; row <= endRow; row++) {
-      updateCellGroupPosition(colGroup, direction, proxy);
-    }
-  }
-  // body group
-  for (let col = proxy.bodyLeftCol; col <= proxy.bodyRightCol; col++) {
-    const colGroup = proxy.table.scenegraph.getColGroup(col);
-    if (colGroup) {
-      for (let row = startRow; row <= endRow; row++) {
-        updateCellGroupPosition(colGroup, direction, proxy);
+/** 仅遍历实际维护的列，避免宽表纵滚逐一查找数千个离屏列。 */
+function forEachMaintainedColumn(proxy: SceneProxy, visit: (column: Group) => void) {
+  const scene = proxy.table.scenegraph;
+  for (const container of [scene.rowHeaderGroup, scene.rightFrozenGroup, scene.bodyGroup]) {
+    container.forEachChildren((column: Group) => {
+      if (column.role === 'column') {
+        visit(column);
       }
-    }
+    });
   }
+}
+
+function updatePartRowPosition(startRow: number, endRow: number, direction: 'up' | 'down', proxy: SceneProxy) {
+  forEachMaintainedColumn(proxy, column => {
+    for (let row = startRow; row <= endRow; row++) {
+      updateCellGroupPosition(column, direction, proxy);
+    }
+  });
 }
 
 function updateCellGroupPosition(colGroup: Group, direction: 'up' | 'down', proxy: SceneProxy) {
@@ -349,68 +337,21 @@ function updateCellGroupPosition(colGroup: Group, direction: 'up' | 'down', prox
 }
 
 function updateAllRowPosition(distStartRowY: number, count: number, direction: 'up' | 'down', proxy: SceneProxy) {
-  // row header group
-  for (let col = 0; col < proxy.table.frozenColCount; col++) {
-    const colGroup = proxy.table.scenegraph.getColGroup(col);
-    colGroup?.forEachChildren((cellGroup: Group, index) => {
-      // 这里使用colGroup变量而不是for proxy.rowStart to proxy.rowEndproxy.rowEnd是因为在更新内可能出现row号码重复的情况
+  forEachMaintainedColumn(proxy, column => {
+    column.forEachChildren((cellGroup: Group, index) => {
+      // 使用实际子节点顺序，更新途中可能暂时存在重复行号。
       proxy.updateCellGroupPosition(
         cellGroup,
         direction === 'up' ? cellGroup.row + count : cellGroup.row - count,
-        index === 0 // row === proxy.rowStart
+        index === 0
           ? distStartRowY
           : (cellGroup._prev as Group).attribute.y + proxy.table.getRowHeight((cellGroup._prev as Group).row)
       );
     });
-  }
-  // right frozen group
-  for (let col = proxy.table.colCount - proxy.table.rightFrozenColCount; col < proxy.table.colCount; col++) {
-    const colGroup = proxy.table.scenegraph.getColGroup(col);
-    colGroup?.forEachChildren((cellGroup: Group, index) => {
-      // 这里使用colGroup变量而不是for proxy.rowStart to proxy.rowEndproxy.rowEnd是因为在更新内可能出现row号码重复的情况
-      proxy.updateCellGroupPosition(
-        cellGroup,
-        direction === 'up' ? cellGroup.row + count : cellGroup.row - count,
-        index === 0 // row === proxy.rowStart
-          ? distStartRowY
-          : (cellGroup._prev as Group).attribute.y + proxy.table.getRowHeight((cellGroup._prev as Group).row)
-      );
-    });
-  }
-  // body group
-  for (let col = proxy.bodyLeftCol; col <= proxy.bodyRightCol; col++) {
-    const colGroup = proxy.table.scenegraph.getColGroup(col);
-    colGroup?.forEachChildren((cellGroup: Group, index) => {
-      // 这里使用colGroup变量而不是for proxy.rowStart to proxy.rowEndproxy.rowEnd是因为在更新内可能出现row号码重复的情况
-      proxy.updateCellGroupPosition(
-        cellGroup,
-        direction === 'up' ? cellGroup.row + count : cellGroup.row - count,
-        index === 0 // row === proxy.rowStart
-          ? distStartRowY
-          : (cellGroup._prev as Group).attribute.y + proxy.table.getRowHeight((cellGroup._prev as Group).row)
-      );
-    });
-  }
+  });
 }
 
 export function updateRowContent(syncTopRow: number, syncBottomRow: number, proxy: SceneProxy, async = false) {
-  // row header group
-  for (let col = 0; col < proxy.table.frozenColCount; col++) {
-    for (let row = syncTopRow; row <= syncBottomRow; row++) {
-      // const cellGroup = proxy.table.scenegraph.getCell(col, row);
-      const cellGroup = proxy.highPerformanceGetCell(col, row, true);
-      proxy.updateCellGroupContent(cellGroup);
-    }
-  }
-  // right frozen group
-  for (let col = proxy.table.colCount - proxy.table.rightFrozenColCount; col < proxy.table.colCount; col++) {
-    for (let row = syncTopRow; row <= syncBottomRow; row++) {
-      // const cellGroup = proxy.table.scenegraph.getCell(col, row);
-      const cellGroup = proxy.highPerformanceGetCell(col, row);
-      proxy.updateCellGroupContent(cellGroup);
-    }
-  }
-  // body group
   let leftCol = proxy.bodyLeftCol;
   let rightCol = proxy.bodyRightCol;
   let sync = true;
@@ -422,13 +363,44 @@ export function updateRowContent(syncTopRow: number, syncBottomRow: number, prox
       sync = false;
     }
   }
-  for (let col = leftCol; col <= rightCol; col++) {
-    for (let row = syncTopRow; row <= syncBottomRow; row++) {
-      // const cellGroup = proxy.table.scenegraph.getCell(col, row);
-      const cellGroup = proxy.highPerformanceGetCell(col, row);
-      proxy.updateCellGroupContent(cellGroup);
-    }
+  const table = proxy.table;
+  const scene = table.scenegraph;
+  const leftColumns = new Set<number>();
+  const rightColumns = new Set<number>();
+  const bodyColumns = new Set<number>();
+  const collect = (container: Group | undefined, columns: Set<number>, min: number, max: number) => {
+    container?.forEachChildren((column: Group) => {
+      if (column.role === 'column' && column.col >= min && column.col <= max) {
+        columns.add(column.col);
+      }
+    });
+  };
+  const collectBands = (left: Group, right: Group, body: Group) => {
+    collect(left, leftColumns, 0, table.frozenColCount - 1);
+    collect(right, rightColumns, table.colCount - table.rightFrozenColCount, table.colCount - 1);
+    collect(body, bodyColumns, leftCol, rightCol);
+  };
+  // 只读取目标行所在区段的实际缓存列；跨区段的同列去重，避免按一万逻辑列空查找。
+  if (syncTopRow <= table.rowCount - table.bottomFrozenRowCount - 1 && syncBottomRow >= table.frozenRowCount) {
+    collectBands(scene.rowHeaderGroup, scene.rightFrozenGroup, scene.bodyGroup);
   }
+  if (table.bottomFrozenRowCount > 0 && syncBottomRow >= table.rowCount - table.bottomFrozenRowCount) {
+    collectBands(scene.leftBottomCornerGroup, scene.rightBottomCornerGroup, scene.bottomFrozenGroup);
+  }
+  if (table.frozenRowCount > 0 && syncTopRow < table.frozenRowCount) {
+    collectBands(scene.cornerHeaderGroup, scene.rightTopCornerGroup, scene.colHeaderGroup);
+  }
+  const updateColumns = (columns: Set<number>, shadow: boolean) => {
+    columns.forEach(col => {
+      for (let row = syncTopRow; row <= syncBottomRow; row++) {
+        const cell = shadow ? proxy.highPerformanceGetCell(col, row, true) : proxy.highPerformanceGetCell(col, row);
+        proxy.updateCellGroupContent(cell);
+      }
+    });
+  };
+  updateColumns(leftColumns, true);
+  updateColumns(rightColumns, false);
+  updateColumns(bodyColumns, false);
 
   // update container height
   updateColumnContainerHeight(proxy.table.scenegraph.rowHeaderGroup);
@@ -450,15 +422,17 @@ function updateColumnContainerHeight(containerGroup: Group) {
   if (!lastCellGroup) {
     return;
   }
-  containerGroup.setAttribute('height', lastCellGroup.attribute.y + lastCellGroup.attribute.height);
+  const height = lastCellGroup.attribute.y + lastCellGroup.attribute.height;
+  // Group 即使写入同值也会向下递归标记位置失效，纵滚时应避免无效脏化整批缓存。
+  if (containerGroup.attribute.height !== height) {
+    containerGroup.setAttribute('height', height);
+  }
   if (containerGroup.border) {
     const border = containerGroup.border as IRect;
-    border.setAttribute(
-      'height',
-      lastCellGroup.attribute.y +
-        lastCellGroup.attribute.height -
-        ((border.attribute as any).borderTop ?? 0) / 2 -
-        ((border.attribute as any).borderBottom ?? 0) / 2
-    );
+    const borderHeight =
+      height - ((border.attribute as any).borderTop ?? 0) / 2 - ((border.attribute as any).borderBottom ?? 0) / 2;
+    if (border.attribute.height !== borderHeight) {
+      border.setAttribute('height', borderHeight);
+    }
   }
 }

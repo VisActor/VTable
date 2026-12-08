@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <title>搜索高亮生产验证</title>
+  <style>
+    body {
+      margin: 0;
+      font: 14px sans-serif;
+    }
+    #vTable {
+      width: 1280px;
+      height: 640px;
+    }
+  </style>
+  <div id="vTable"></div>
+  <script type="module">
+    import { harness } from './benchmark.ts';
+    window.harness = harness;
+  </script>
+</html>

@@ -109,7 +109,11 @@ export class CellContent extends Group {
       });
     }
     this._centerGroup.appendChild(content);
-    if (content instanceof Text) {
+    if ((content as any)._vtableTextHighlightUpdate) {
+      // 占位图标容器统一管理对齐，高亮文本仍沿用原生 Text 的内部左对齐。
+      this._centerGroup.setAttribute('pickable', false);
+      (content as any)._vtableTextHighlightUpdate({ textAlign: 'left' });
+    } else if (content instanceof Text) {
       this._centerGroup.setAttribute('pickable', false);
       content.setAttribute('textAlign', 'left');
     }
@@ -173,7 +177,9 @@ export class CellContent extends Group {
 
     // 更新文字宽度
     const text = this._centerGroup.getChildByName('text');
-    if (text instanceof RichText) {
+    if ((text as any)?._vtableTextHighlightUpdate) {
+      (text as any)._vtableTextHighlightUpdate({ maxLineWidth: textWidth });
+    } else if (text instanceof RichText) {
       text.setAttribute('width', textWidth);
     } else if (text instanceof Text) {
       text.setAttribute('maxLineWidth', textWidth);
@@ -243,7 +249,9 @@ export class CellContent extends Group {
     this._cellHeight = height;
     this._cellWidth = this._originCellWidth;
     const textMark = this.getChildByName('text', true);
-    if (textMark) {
+    if ((textMark as any)?._vtableTextHighlightUpdate) {
+      (textMark as any)._vtableTextHighlightUpdate({ heightLimit: height });
+    } else if (textMark) {
       textMark.setAttribute('heightLimit', height);
     }
 

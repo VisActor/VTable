@@ -37,6 +37,7 @@ import { getHierarchyOffset } from '../utils/get-hierarchy-offset';
 import { getQuadProps } from '../utils/padding';
 import { updateCellContentHeight, updateCellContentWidth } from '../utils/text-icon-layout';
 import { isArray, isNumber, isValid } from '@visactor/vutils';
+import { convertInternal } from '../../tools/util';
 import { breakString } from '../utils/break-string';
 import type { CreateRadioCellGroup } from './cell-type/radio-cell';
 import { onBeforeAttributeUpdateForInvertHighlight } from '../../plugins/invert-highlight';
@@ -792,12 +793,60 @@ export function updateCell(
   cellTheme.group.cornerRadius = getCellCornerRadius(col, row, table);
 
   // fast method for text
-  if (
+  // customLayout/headerCustomLayout 保持硬排除（react 容器结构不可控）。
+  // customRender/headerCustomRender：先检查旧 group 结构（canUseFastUpdate），
+  // 仅当旧 group 是纯 [text] 结构（可走 fast update）时，才预计算 customRender 结果。
+  // 若 customRender 返回 null（走默认渲染），放行 fast update；若返回元素，走完整重建。
+  const hasCustomRender =
+    !customResult && !isCustomMerge && (define?.customRender || define?.headerCustomRender || table.customRender);
+  // 首次命中建立原生文字装饰；已有装饰通过同一更新入口处理命中变化与清除。
+  const hasTextHighlight = table.hasCellTextHighlight && !!table.getCellTextHighlight(col, row, convertInternal(value));
+  const oldTextMark = oldCellGroup.getChildByName('text');
+  const hasHighlightUpdater = !!(oldTextMark as any)?._vtableTextHighlightUpdate;
+  const reusableHighlightedText =
+    oldTextMark?.type === 'text' &&
+    hasHighlightUpdater &&
+    !hasCustomRender &&
+    !autoWrapText &&
+    !table.isAutoRowHeight(row) &&
+    !isPromise(value) &&
+    !mayHaveIcon;
+  const structCanFastUpdate =
     !addNew &&
     !isMerge &&
     !isVtableMerge &&
-    !(define?.customLayout || define?.customRender || define?.headerCustomLayout || define?.headerCustomRender) &&
-    (forceFastUpdate || canUseFastUpdate(col, row, oldCellGroup, autoWrapText, mayHaveIcon, table))
+    !define?.customLayout &&
+    !define?.headerCustomLayout &&
+    (!hasTextHighlight || reusableHighlightedText) &&
+    (!hasHighlightUpdater || reusableHighlightedText) &&
+    !customResult &&
+    (oldTextMark?.type === 'text' || reusableHighlightedText) &&
+    (forceFastUpdate ||
+      reusableHighlightedText ||
+      canUseFastUpdate(col, row, oldCellGroup, autoWrapText, mayHaveIcon, table));
+
+  let customFastUpdateCheck: { customElementsGroup?: VGroup; renderDefault: boolean } | undefined;
+  if (structCanFastUpdate && hasCustomRender) {
+    const fastUpdateCellWidth = table.getColWidth(col);
+    const fastUpdateCellHeight = table.getRowHeight(row);
+    const fastUpdatePadding = getQuadProps(getProp('padding', cellStyle, col, row, table)) ?? [0, 0, 0, 0];
+    customFastUpdateCheck = _generateCustomElementsGroup(
+      table,
+      define as ColumnDefine,
+      col,
+      row,
+      fastUpdateCellWidth,
+      fastUpdateCellHeight,
+      fastUpdatePadding as [number, number, number, number],
+      range,
+      undefined
+    );
+  }
+
+  if (
+    structCanFastUpdate &&
+    !customFastUpdateCheck?.customElementsGroup &&
+    customFastUpdateCheck?.renderDefault !== false
   ) {
     // update group
     const cellWidth = table.getColWidth(col);
@@ -824,6 +873,12 @@ export function updateCell(
     oldCellGroup.mergeStartRow = undefined;
     oldCellGroup.mergeEndCol = undefined;
     oldCellGroup.mergeEndRow = undefined;
+    // 清理残留的 custom-container（防御 forceFastUpdate 绕过 canUseFastUpdate 时，
+    // 单元格从 customRender 返回元素切换到返回 null 的过渡期残留）
+    const staleCustomContainer = oldCellGroup.getChildByName(CUSTOM_CONTAINER_NAME);
+    if (staleCustomContainer) {
+      oldCellGroup.removeChild(staleCustomContainer);
+    }
     oldCellGroup.forEachChildren((child: IGraphic) => {
       child.setAttributes({
         dx: 0,
@@ -833,7 +888,7 @@ export function updateCell(
 
     // update text
     const textMark = oldCellGroup.getChildByName('text');
-    if (forceFastUpdate && textMark) {
+    if (forceFastUpdate && textMark && !reusableHighlightedText) {
       const textAlign = cellTheme.text.textAlign;
       const hierarchyOffset = getHierarchyOffset(col, row, table);
       const attribute = {
@@ -846,7 +901,7 @@ export function updateCell(
       const { text: textArr, moreThanMaxCharacters } = breakString(text, table);
 
       const hierarchyOffset = getHierarchyOffset(col, row, table);
-      const lineClamp = cellStyle.lineClamp;
+      const lineClamp = typeof cellStyle.lineClamp === 'number' ? cellStyle.lineClamp : undefined;
       const padding = getQuadProps(getProp('padding', cellStyle, col, row, table)) ?? [0, 0, 0, 0];
 
       const textAlign = cellTheme.text.textAlign;
@@ -870,13 +925,30 @@ export function updateCell(
         lineClamp,
         wordBreak: 'break-word',
         // widthLimit: autoColWidth ? -1 : colWidth - (padding[1] + padding[3]),
-        heightLimit: cellHeight - Math.floor(padding[0] + padding[2]),
+        heightLimit:
+          table.options.customConfig?.limitContentHeight === false ||
+          (table.isAutoRowHeight(row) && !table.options.customConfig?.multilinesForXTable)
+            ? -1
+            : cellHeight - Math.floor(padding[0] + padding[2]),
+        whiteSpace:
+          table.options.customConfig?.limitContentHeight === false
+            ? 'normal'
+            : textArr.length === 1 && !autoWrapText
+            ? 'no-wrap'
+            : 'normal',
         pickable: false,
         dx: textAlign === 'left' ? hierarchyOffset : 0,
         x
       };
       // const oldText = textMark.attribute.text;
-      textMark.setAttributes(cellTheme.text ? (Object.assign({}, cellTheme.text, attribute) as any) : attribute);
+      if (reusableHighlightedText) {
+        (textMark as any)._vtableTextHighlightUpdate({
+          ...(cellTheme.text ? Object.assign({}, cellTheme.text, attribute) : attribute),
+          _vtableTextHighlightRawText: text
+        });
+      } else {
+        textMark.setAttributes(cellTheme.text ? (Object.assign({}, cellTheme.text, attribute) as any) : attribute);
+      }
       if (textMark.attribute.text) {
         const textBaseline = cellTheme.text.textBaseline;
         const height = cellHeight - (padding[0] + padding[2]);
@@ -894,6 +966,14 @@ export function updateCell(
       }
     }
     return oldCellGroup;
+  }
+
+  // 探测时已经执行过业务回调，完整重建复用同一结果，避免重复调用和遗留图元。
+  if (customFastUpdateCheck) {
+    customResult = {
+      elementsGroup: customFastUpdateCheck.customElementsGroup,
+      renderDefault: customFastUpdateCheck.renderDefault
+    };
   }
 
   if (!addNew && oldCellGroup.role === 'empty') {
