@@ -555,11 +555,13 @@ export function generateTimeLineDate(currentDate: Date, endDate: Date, scale: IT
         dayOfWeek = dayOfWeek === 0 ? 6 : dayOfWeek - 1; // Calculate the difference between the current day and the start of the week
       }
       const startOfWeek = createDateAtMidnight(currentDate);
-      // const endOfWeek = createDateAtLastHour(startOfWeek.getTime() + (6 - dayOfWeek) * 24 * 60 * 60 * 1000, true); // Calculate the end of the week
-      const dateEnd = createDateAtLastHour(
-        currentDate.getTime() + (7 * step - dayOfWeek) * 24 * 60 * 60 * 1000 - 1,
-        true
+      // Step in local calendar days so a change in UTC offset cannot move the week boundary.
+      const nextWeekStart = new Date(
+        currentDate.getFullYear(),
+        currentDate.getMonth(),
+        currentDate.getDate() + 7 * step - dayOfWeek
       );
+      const dateEnd = new Date(nextWeekStart.getTime() - 1);
       if (dateEnd > endDate) {
         dateEnd.setTime(endDate.getTime());
       }
@@ -585,11 +587,7 @@ export function generateTimeLineDate(currentDate: Date, endDate: Date, scale: IT
 
       timelineDates.push(dayCellConfig);
 
-      // Move currentDate to the next week
-      // currentDate.setDate(currentDate.getDate() + (7 - dayOfWeek));
-      currentDate.setTime(
-        createDateAtMidnight(currentDate.getTime() + (7 * step - dayOfWeek) * 24 * 60 * 60 * 1000, true).getTime()
-      );
+      currentDate.setTime(nextWeekStart.getTime());
     } else if (unit === 'hour') {
       const year = currentDate.getFullYear();
       const month = currentDate.getMonth();
