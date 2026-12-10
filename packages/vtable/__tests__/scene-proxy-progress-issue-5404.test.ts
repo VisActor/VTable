@@ -144,4 +144,24 @@ describe('SceneProxy.progress() issue #5404', () => {
     expect(proxy.isProgressing).toBe(false);
     expect(proxy.progressTimer).toBeNull();
   });
+
+  test('still performs a single delayed updateNextFrame() for non-zero tables with no pending chunks', async () => {
+    const table = createMockTable({ tableNoFrameWidth: 400, tableNoFrameHeight: 320, colCount: 5, rowCount: 10 });
+    const proxy = new SceneProxy(table);
+    proxy.setParamsForColumn();
+    proxy.setParamsForRow();
+    // Simulate all columns and rows already created in first screen
+    proxy.currentCol = proxy.totalCol;
+    proxy.colEnd = proxy.totalCol;
+    proxy.colUpdatePos = proxy.colEnd + 1;
+    proxy.currentRow = proxy.totalRow;
+    proxy.rowEnd = proxy.totalRow;
+    proxy.rowUpdatePos = proxy.rowEnd + 1;
+
+    await proxy.progress();
+
+    expect(table.scenegraph.updateNextFrame).toHaveBeenCalledTimes(1);
+    expect(proxy.isProgressing).toBe(false);
+    expect(proxy.progressTimer).toBeNull();
+  });
 });

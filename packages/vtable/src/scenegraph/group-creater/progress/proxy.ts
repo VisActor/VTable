@@ -289,6 +289,23 @@ export class SceneProxy {
       return this.progressPromise;
     }
     if (!this.hasPendingProgressTask()) {
+      // Preserve the legacy single delayed repaint after first-screen/resize when the table
+      // has a valid non-zero viewport size, while still skipping scheduling for 0-size containers.
+      if (this.taskColCount > 0 && this.taskRowCount > 0) {
+        this.isProgressing = true;
+        this.progressPromise = new Promise<void>(resolve => {
+          this.progressResolve = resolve;
+          this.progressTimer = setTimeout(() => {
+            this.progressTimer = null;
+            if (!this.isRelease) {
+              handleTextStick(this.table);
+              this.table.scenegraph.updateNextFrame();
+            }
+            this.finishProgress();
+          }, 16);
+        });
+        return this.progressPromise;
+      }
       return;
     }
     this.isProgressing = true;
