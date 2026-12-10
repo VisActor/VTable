@@ -22,7 +22,10 @@ export class SceneProxy {
   table: BaseTableAPI;
   isRelease: boolean = false;
   mode: 'column' | 'row' | 'pivot' = 'column';
-  isProgressing: boolean;
+  isProgressing: boolean = false;
+  progressTimer: ReturnType<typeof setTimeout> | null = null;
+  private progressPromise: Promise<void> | null = null;
+  private progressResolve: (() => void) | null = null;
 
   rowLimit = 200;
   currentRow = 0; // 目前渐进生成的row number
@@ -124,7 +127,7 @@ export class SceneProxy {
     this.colEnd = this.totalCol; // temp for first screen, will replace in createGroupForFirstScreen()
     const defaultColWidth = this.table.defaultColWidth;
     // const defaultColWidth = getDefaultHeight(this.table);
-    this.taskColCount = Math.ceil(this.table.tableNoFrameWidth / defaultColWidth) * 1;
+    this.taskColCount = Math.max(0, Math.ceil(this.table.tableNoFrameWidth / defaultColWidth)) || 0;
 
     // 确定动态更新限制
     const totalBodyWidth = defaultColWidth * totalActualBodyColCount;
@@ -158,7 +161,7 @@ export class SceneProxy {
     this.rowEnd = this.totalRow; // temp for first screen, will replace in createGroupForFirstScreen()
     const defaultRowHeight = this.getEstimatedRowHeightForProxy();
     // const defaultRowHeight = getDefaultWidth(this.table);
-    this.taskRowCount = Math.ceil(this.table.tableNoFrameHeight / defaultRowHeight) * 1;
+    this.taskRowCount = Math.max(0, Math.ceil(this.table.tableNoFrameHeight / defaultRowHeight)) || 0;
 
     // 确定动态更新限制
     const totalBodyHeight = defaultRowHeight * totalActualBodyRowCount;
@@ -202,13 +205,13 @@ export class SceneProxy {
 
   resize() {
     const defaultColWidth = this.table.defaultColWidth;
-    this.taskColCount = Math.ceil(this.table.tableNoFrameWidth / defaultColWidth) * 1;
+    this.taskColCount = Math.max(0, Math.ceil(this.table.tableNoFrameWidth / defaultColWidth)) || 0;
     const widthLimit = this.table.tableNoFrameWidth * 5;
     this.screenColCount = Math.ceil(this.table.tableNoFrameWidth / defaultColWidth);
     this.firstScreenColLimit = this.bodyLeftCol + Math.min(this.colLimit, Math.ceil(widthLimit / defaultColWidth));
 
     const defaultRowHeight = this.getEstimatedRowHeightForProxy();
-    this.taskRowCount = Math.ceil(this.table.tableNoFrameHeight / defaultRowHeight) * 1;
+    this.taskRowCount = Math.max(0, Math.ceil(this.table.tableNoFrameHeight / defaultRowHeight)) || 0;
     const heightLimit = this.table.tableNoFrameHeight * 5;
     this.screenRowCount = Math.ceil(this.table.tableNoFrameHeight / defaultRowHeight);
     this.firstScreenRowLimit = this.bodyTopRow + Math.min(this.rowLimit, Math.ceil(heightLimit / defaultRowHeight));
@@ -257,48 +260,113 @@ export class SceneProxy {
   //     await this.progress();
   //   }
   // }
+  private hasPendingProgressTask(): boolean {
+    return (
+      (this.colUpdatePos <= this.colEnd && this.taskColCount > 0) ||
+      (this.rowUpdatePos <= this.rowEnd && this.taskRowCount > 0) ||
+      (this.currentCol < this.totalCol && this.taskColCount > 0) ||
+      (this.currentRow < this.totalRow && this.taskRowCount > 0)
+    );
+  }
+
+  private finishProgress() {
+    if (this.progressTimer !== null) {
+      clearTimeout(this.progressTimer);
+      this.progressTimer = null;
+    }
+    this.isProgressing = false;
+    const resolve = this.progressResolve;
+    this.progressResolve = null;
+    this.progressPromise = null;
+    resolve?.();
+  }
+
   async progress() {
-    if (this.isProgressing) {
+    if (this.isRelease) {
+      return;
+    }
+    if (this.isProgressing && this.progressPromise) {
+      return this.progressPromise;
+    }
+    if (!this.hasPendingProgressTask()) {
+      // Preserve the legacy single delayed repaint after first-screen/resize when the table
+      // has a valid non-zero viewport size, while still skipping scheduling for 0-size containers.
+      if (this.taskColCount > 0 && this.taskRowCount > 0) {
+        this.isProgressing = true;
+        this.progressPromise = new Promise<void>(resolve => {
+          this.progressResolve = resolve;
+          this.progressTimer = setTimeout(() => {
+            this.progressTimer = null;
+            if (!this.isRelease) {
+              handleTextStick(this.table);
+              this.table.scenegraph.updateNextFrame();
+            }
+            this.finishProgress();
+          }, 16);
+        });
+        return this.progressPromise;
+      }
       return;
     }
     this.isProgressing = true;
-    return new Promise<void>((resolve, reject) => {
-      setTimeout(async () => {
-        this.isProgressing = false;
-        if (this.isRelease) {
-          return;
-        }
-        // console.log('before: createRow', table.scenegraph.bodyGroup.lastChild.attribute);
-        // if (this.isSkipProgress) {
-        //   await this.progress();
-        // } else
-        if (this.colUpdatePos <= this.colEnd) {
-          // console.log('progress colUpdatePos', this.colUpdatePos);
-          await this.updateColCellGroupsAsync();
-          await this.progress();
-        } else if (this.rowUpdatePos <= this.rowEnd) {
-          // console.log('progress rowUpdatePos', this.rowUpdatePos);
-          // 先更新
-          await this.updateRowCellGroupsAsync();
-          await this.progress();
-        } else if (this.currentCol < this.totalCol) {
-          await this.createCol();
-          await this.progress();
-        } else if (this.currentRow < this.totalRow) {
-          // console.log('progress currentRow', this.currentRow);
-          // 先更新没有需要更新的节点，在生成新节点
-          await this.createRow();
-          await this.progress();
-        }
-        handleTextStick(this.table);
-        this.table.scenegraph.updateNextFrame();
-        resolve();
-      }, 16);
+    this.progressPromise = new Promise<void>(resolve => {
+      this.progressResolve = resolve;
+      const scheduleStep = () => {
+        this.progressTimer = setTimeout(async () => {
+          this.progressTimer = null;
+          if (this.isRelease) {
+            this.finishProgress();
+            return;
+          }
+
+          let progressed = false;
+          try {
+            if (this.colUpdatePos <= this.colEnd && this.taskColCount > 0) {
+              const prev = this.colUpdatePos;
+              await this.updateColCellGroupsAsync();
+              progressed = this.colUpdatePos > prev;
+            } else if (this.rowUpdatePos <= this.rowEnd && this.taskRowCount > 0) {
+              const prev = this.rowUpdatePos;
+              await this.updateRowCellGroupsAsync();
+              progressed = this.rowUpdatePos > prev;
+            } else if (this.currentCol < this.totalCol && this.taskColCount > 0) {
+              const prev = this.currentCol;
+              await this.createCol();
+              progressed = this.currentCol > prev;
+            } else if (this.currentRow < this.totalRow && this.taskRowCount > 0) {
+              const prev = this.currentRow;
+              await this.createRow();
+              progressed = this.currentRow > prev;
+            }
+          } catch (err) {
+            this.finishProgress();
+            throw err;
+          }
+
+          if (this.isRelease) {
+            this.finishProgress();
+            return;
+          }
+
+          if (progressed) {
+            handleTextStick(this.table);
+            this.table.scenegraph.updateNextFrame();
+          }
+
+          if (progressed && this.hasPendingProgressTask()) {
+            scheduleStep();
+          } else {
+            this.finishProgress();
+          }
+        }, 16);
+      };
+      scheduleStep();
     });
+    return this.progressPromise;
   }
 
   async createRow() {
-    if (!this.taskRowCount) {
+    if (!(this.taskRowCount > 0)) {
       return;
     }
     // console.log('createRow', this.currentRow, this.currentRow + this.taskRowCount);
@@ -306,11 +374,11 @@ export class SceneProxy {
   }
 
   async createCol() {
-    if (!this.taskColCount) {
+    if (!(this.taskColCount > 0)) {
       return;
     }
     // console.log('createCol', this.currentCol, this.currentCol + this.taskColCount);
-    this.createColGroup(this.taskRowCount);
+    this.createColGroup(this.taskColCount);
   }
 
   createRowCellGroup(onceCount: number) {
@@ -599,6 +667,9 @@ export class SceneProxy {
   }
 
   async updateRowCellGroupsAsync() {
+    if (!(this.taskRowCount > 0)) {
+      return;
+    }
     this.updateCellGroups(this.taskRowCount);
   }
 
@@ -701,7 +772,10 @@ export class SceneProxy {
     }
   }
   async updateColCellGroupsAsync() {
-    this.updateColGroups(this.taskRowCount);
+    if (!(this.taskColCount > 0)) {
+      return;
+    }
+    this.updateColGroups(this.taskColCount);
   }
 
   updateColGroups(count: number) {
@@ -887,6 +961,7 @@ export class SceneProxy {
   }
   release() {
     this.isRelease = true;
+    this.finishProgress();
   }
 }
 
