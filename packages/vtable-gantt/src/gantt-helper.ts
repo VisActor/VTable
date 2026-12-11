@@ -556,11 +556,9 @@ export function generateTimeLineDate(currentDate: Date, endDate: Date, scale: IT
       }
       const startOfWeek = createDateAtMidnight(currentDate);
       // Step in local calendar days so a change in UTC offset cannot move the week boundary.
-      const nextWeekStart = new Date(
-        currentDate.getFullYear(),
-        currentDate.getMonth(),
-        currentDate.getDate() + 7 * step - dayOfWeek
-      );
+      const nextWeekStart = createDateAtMidnight(currentDate, true);
+      nextWeekStart.setDate(currentDate.getDate() + 7 * step - dayOfWeek);
+      nextWeekStart.setHours(0, 0, 0, 0);
       const dateEnd = new Date(nextWeekStart.getTime() - 1);
       if (dateEnd > endDate) {
         dateEnd.setTime(endDate.getTime());

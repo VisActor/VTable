@@ -57,11 +57,23 @@ describe('Gantt week scale', () => {
         [2026, 11, 9],
         [2026, 11, 23]
       ]
+    },
+    {
+      timezone: 'UTC',
+      start: '0099-10-25T00:00:00',
+      end: '0099-11-10T12:00:00',
+      startOfWeek: 'sunday',
+      step: 1,
+      starts: [
+        [99, 10, 25],
+        [99, 11, 1],
+        [99, 11, 8]
+      ]
     }
   ];
 
   for (const { timezone, start, end, startOfWeek, step, starts } of cases) {
-    test(`generates contiguous calendar weeks in ${timezone}`, () => {
+    test(`generates contiguous calendar weeks from ${start} in ${timezone}`, () => {
       // Set the time zone at process startup and bound the call if a week stops advancing.
       const output = execFileSync(
         'node',
