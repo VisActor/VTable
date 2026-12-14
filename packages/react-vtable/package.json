@@ -103,5 +103,10 @@
     "@types/react-is": "^17.0.3",
     "@arco-design/web-react": "2.60.2",
     "@types/react-reconciler": "0.28.8"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/VisActor/VTable.git",
+    "directory": "packages/react-vtable"
   }
 }

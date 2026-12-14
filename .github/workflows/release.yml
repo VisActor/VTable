@@ -3,128 +3,159 @@ name: Release CI
 on:
   push:
     branches:
-      - 'release/[0-9]+.[0-9]+.[0-9]+'
+      - 'pre-release/[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
+
+concurrency:
+  group: vtable-release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: macOS-latest # 如果用了electron，记得改成 macOS-latest
+  release:
+    runs-on: macos-latest
     permissions:
+      id-token: write
       contents: write
-      pull-requests: write
-
-    strategy:
-      matrix:
-        node-version: [18.x]
-        # See supported Node.js release schedule at https://nodejs.org/en/about/releases/
-
     steps:
-      - uses: actions/checkout@v3
-      - run: |
-          git config user.name ${{ github.actor }}
-          git config user.email ${{ github.actor }}@users.noreply.github.com
-
-      - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v3
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
-          node-version: ${{ matrix.node-version }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18.x'
           cache: 'npm'
           cache-dependency-path: './common/config/rush/pnpm-lock.yaml'
 
-          # Install rush
+      - name: Install pnpm
+        run: npm install -g pnpm@10.7.0
+
       - name: Install rush
         run: node common/scripts/install-run-rush.js install --bypass-policy
 
-      - name: Parse semver version from branch name
-        id: semver_parser
-        uses: xile611/read-package-version-action@main
-        with:
-          path: packages/vtable
-          semver_string: ${{ github.ref_name }}
-          semver_pattern: '^release/(.*)$' # ^v?(.*)$ by default
-
-      - name: update nextBump of version policies
-        uses: xile611/set-next-bump-of-rush@main
-        with:
-          release_version: ${{ steps.semver_parser.outputs.full }}
-          write_next_bump: true
-
-      - name: Update version
-        run: node common/scripts/install-run-rush.js version --bump
+      - name: Apply prerelease version
+        env:
+          RELEASE_REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_REF#pre-release/}"
+          node common/scripts/apply-prerelease-version.js "${version#*-}" "${version%%-*}"
 
       - name: Build packages
         env:
-          NODE_OPTIONS: "--max_old_space_size=4096"
-          NO_EMIT_ON_ERROR: "true"
+          NODE_OPTIONS: '--max_old_space_size=4096'
+        run: node common/scripts/install-run-rush.js build --only tag:package
+
+      - name: Pack publishable packages
+        env:
+          RELEASE_REF: ${{ github.ref_name }}
+          RELEASE_ARTIFACT_DIR: ${{ runner.temp }}/vtable-release
         run: |
-          # 设置环境变量确保错误信息完整输出
-          export NODE_OPTIONS="--max_old_space_size=4096"
-          export NO_EMIT_ON_ERROR="true"
-          # 运行构建，并将输出保存到文件
-          node common/scripts/install-run-rush.js build --only tag:package 2>&1 | tee build.log || {
-            echo "=== Build failed, showing last 1000 lines of build.log ==="
-            tail -n 1000 build.log
-            echo "=== Full error details ==="
-            # 尝试从日志中提取错误信息
-            grep -A 50 "TypeScript Compilation Errors" build.log || true
-            grep -A 50 "Build Error" build.log || true
-            exit 1
+          set -euo pipefail
+          mkdir -p "$RELEASE_ARTIFACT_DIR"
+          node <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const { execFileSync } = require('child_process');
+
+          const version = process.env.RELEASE_REF.replace(/^pre-release\//, '');
+          const outDir = process.env.RELEASE_ARTIFACT_DIR;
+          const rushJson = JSON.parse(fs.readFileSync('rush.json', 'utf8'));
+          const projects = rushJson.projects
+            .filter(p => p.shouldPublish)
+            .sort((a, b) => a.packageName.localeCompare(b.packageName));
+
+          fs.writeFileSync('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n  - 'tools/*'\n");
+          try {
+            const expectedNames = new Set(projects.map(p => p.packageName));
+            for (const project of projects) {
+              const pkgDir = path.resolve(project.projectFolder);
+              execFileSync('pnpm', ['pack', '--pack-destination', outDir], { cwd: pkgDir, stdio: 'inherit' });
+              const tgzName = project.packageName.slice(1).replace('/', '-') + '-' + version + '.tgz';
+              const tgzPath = path.join(outDir, tgzName);
+              const meta = JSON.parse(execFileSync('tar', ['-xOf', tgzPath, 'package/package.json'], { encoding: 'utf8' }));
+              if (meta.name !== project.packageName || meta.version !== version) {
+                throw new Error(`Tarball mismatch: ${meta.name}@${meta.version} != ${project.packageName}@${version}`);
+              }
+              for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+                for (const [dep, range] of Object.entries(meta[field] || {})) {
+                  if (String(range).startsWith('workspace:') || (expectedNames.has(dep) && range !== version)) {
+                    throw new Error(`Invalid dependency in ${meta.name} (${field}.${dep}): ${range}`);
+                  }
+                }
+              }
+              console.log(`Verified ${tgzName}`);
+            }
+          } finally {
+            fs.rmSync('pnpm-workspace.yaml', { force: true });
           }
+          NODE
 
-      # - name: Run Bugserver
-      #   working-directory: ./packages/vtable
-      #   env:
-      #     BUG_SERVER_TOKEN: ${{ secrets.BUG_SERVER_TOKEN }}
-      #   run: node ../../common/scripts/install-run-rushx.js ci
+      - name: Upload tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: vtable-release-prepared-${{ github.run_id }}
+          path: ${{ runner.temp }}/vtable-release/*.tgz
+          if-no-files-found: error
 
-      - name: Publish to npm
+  publish-frozen:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: vtable-release-push
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js (OIDC Trusted Publishing)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download tarballs
+        uses: actions/download-artifact@v4
+        with:
+          name: vtable-release-prepared-${{ github.run_id }}
+          path: ${{ runner.temp }}/vtable-release
+
+      - name: Publish tarballs via OIDC
         env:
-          NODE_AUTH_TOKEN: ${{secrets.NPM_TOKEN}}
-          NPM_AUTH_TOKEN: ${{secrets.NPM_TOKEN}}
-        run: node common/scripts/install-run-rush.js publish --publish --include-all
+          RELEASE_ARTIFACT_DIR: ${{ runner.temp }}/vtable-release
+        run: |
+          set -euo pipefail
+          for tgz in "$RELEASE_ARTIFACT_DIR"/*.tgz; do
+            echo "Publishing $tgz ..."
+            npm publish "$tgz" --ignore-scripts --access public --registry=https://registry.npmjs.org --tag alpha-1.22
+          done
 
-      - name: Update shrinkwrap
-        run: node common/scripts/install-run-rush.js update
-
-      - name: Get npm version
-        id: package-version
-        uses: xile611/read-package-version-action@v2.1
+  finalize-frozen:
+    needs: publish-frozen
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: vtable-release-push
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
         with:
-          path: packages/vtable
-
-      - name: Commit & Push changes
-        uses: actions-js/push@master
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-node@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          message: 'build: prelease version ${{ steps.package-version.outputs.current_version }}'
-          branch: ${{ github.ref_name }}
-
-      - name: Collect changelog of rush
-        uses: xile611/collect-rush-changlog@main
-        id: changelog
-        with:
-          version: ${{ steps.package-version.outputs.current_version }}
-
-      - name: Create Release for Tag
-        id: release_tag
-        uses: ncipollo/release-action@v1.12.0
+          node-version: '22.22.2'
+      - name: Commit & Push version bump
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag: v${{ steps.package-version.outputs.current_version }}
-          commit: main
-          prerelease: false
-          body: |
-            ${{ steps.changelog.outputs.markdown }}
-          draft: true #
-
-      - name: Create Pull Request
-        uses: dustinirving/create-pr@v1.0.2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          title: '[Auto release] release ${{ steps.package-version.outputs.current_version }}'
-          base: main
-          head: ${{ github.ref_name }}
-          labels: release # default labels, the action will throw error if not specified
-          reviewers: fangsmile,Rui-Sun # default reviewers, the action will throw error if not specified
-          body: |
-            ${{ steps.changelog.outputs.markdown }}
+          RELEASE_REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor }}@users.noreply.github.com"
+          version="${RELEASE_REF#pre-release/}"
+          node common/scripts/apply-prerelease-version.js "${version#*-}" "${version%%-*}"
+          if ! git diff --quiet; then
+            git add -u
+            git commit -m "build: prerelease version ${version} [skip ci]" --no-verify
+            git push --no-verify origin "${RELEASE_REF}"
+          fi
