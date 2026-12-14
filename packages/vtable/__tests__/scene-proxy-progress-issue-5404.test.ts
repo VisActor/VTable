@@ -164,4 +164,75 @@ describe('SceneProxy.progress() issue #5404', () => {
     expect(proxy.isProgressing).toBe(false);
     expect(proxy.progressTimer).toBeNull();
   });
+
+  test('drains row updates added while an idle delayed progress timer is already pending', async () => {
+    const table = createMockTable({ tableNoFrameWidth: 720, tableNoFrameHeight: 360, colCount: 1, rowCount: 39 });
+    const proxy = new SceneProxy(table);
+    proxy.setParamsForColumn();
+    proxy.setParamsForRow();
+    // Simulate initial updateOption / collapse finishing synchronously with no pending chunks
+    proxy.currentCol = proxy.totalCol;
+    proxy.colEnd = proxy.totalCol;
+    proxy.colUpdatePos = proxy.colEnd + 1;
+    proxy.currentRow = proxy.totalRow;
+    proxy.rowEnd = proxy.totalRow;
+    proxy.rowUpdatePos = proxy.rowEnd + 1;
+
+    const updatedRanges = [];
+    jest.spyOn(proxy, 'updateCellGroups').mockImplementation(count => {
+      const distRow = Math.min(proxy.bodyBottomRow, proxy.rowUpdatePos + count);
+      updatedRanges.push([proxy.rowUpdatePos, distRow]);
+      proxy.rowUpdatePos = distRow + 1;
+    });
+
+    // First progress() schedules the 16ms timer while no chunks are pending
+    const firstPromise = proxy.progress();
+    expect(proxy.isProgressing).toBe(true);
+
+    // Before the timer fires, a synchronous tree toggle/updateRow marks rows 21..38 for async update
+    proxy.rowUpdatePos = 21;
+    const secondPromise = proxy.progress();
+
+    await Promise.all([firstPromise, secondPromise]);
+
+    expect(updatedRanges.length).toBeGreaterThanOrEqual(2);
+    expect(updatedRanges[0][0]).toBe(21);
+    expect(updatedRanges[updatedRanges.length - 1][1]).toBe(proxy.rowEnd);
+    expect(proxy.rowUpdatePos).toBe(proxy.rowEnd + 1);
+    expect(table.scenegraph.updateNextFrame.mock.calls.length).toBe(updatedRanges.length);
+    expect(proxy.isProgressing).toBe(false);
+    expect(proxy.progressTimer).toBeNull();
+  });
+
+  test('continues draining when new row work arrives during an active step microtask', async () => {
+    const table = createMockTable({ tableNoFrameWidth: 720, tableNoFrameHeight: 360, colCount: 1, rowCount: 39 });
+    const proxy = new SceneProxy(table);
+    proxy.setParamsForColumn();
+    proxy.setParamsForRow();
+    proxy.currentCol = proxy.totalCol;
+    proxy.colEnd = proxy.totalCol;
+    proxy.colUpdatePos = proxy.colEnd + 1;
+    proxy.currentRow = proxy.totalRow;
+    proxy.rowEnd = proxy.totalRow;
+    proxy.rowUpdatePos = 35;
+
+    let injected = false;
+    jest.spyOn(proxy, 'updateRowCellGroupsAsync').mockImplementation(async () => {
+      const distRow = Math.min(proxy.bodyBottomRow, proxy.rowUpdatePos + proxy.taskRowCount);
+      proxy.rowUpdatePos = distRow + 1;
+      if (!injected) {
+        injected = true;
+        // Simulate external updateRow resetting rowUpdatePos to an earlier row while step is active
+        proxy.rowUpdatePos = 21;
+        proxy.progress();
+      }
+    });
+
+    await proxy.progress();
+
+    expect(injected).toBe(true);
+    expect(proxy.rowUpdatePos).toBe(proxy.rowEnd + 1);
+    expect(proxy.isProgressing).toBe(false);
+    expect(proxy.progressTimer).toBeNull();
+  });
 });

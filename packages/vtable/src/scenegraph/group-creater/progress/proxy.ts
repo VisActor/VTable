@@ -26,6 +26,7 @@ export class SceneProxy {
   progressTimer: ReturnType<typeof setTimeout> | null = null;
   private progressPromise: Promise<void> | null = null;
   private progressResolve: (() => void) | null = null;
+  private pendingProgressRequest: boolean = false;
 
   rowLimit = 200;
   currentRow = 0; // 目前渐进生成的row number
@@ -269,12 +270,17 @@ export class SceneProxy {
     );
   }
 
+  private canScheduleProgress(): boolean {
+    return this.hasPendingProgressTask() || (this.taskColCount > 0 && this.taskRowCount > 0);
+  }
+
   private finishProgress() {
     if (this.progressTimer !== null) {
       clearTimeout(this.progressTimer);
       this.progressTimer = null;
     }
     this.isProgressing = false;
+    this.pendingProgressRequest = false;
     const resolve = this.progressResolve;
     this.progressResolve = null;
     this.progressPromise = null;
@@ -286,34 +292,22 @@ export class SceneProxy {
       return;
     }
     if (this.isProgressing && this.progressPromise) {
+      if (this.progressTimer === null) {
+        this.pendingProgressRequest = true;
+      }
       return this.progressPromise;
     }
-    if (!this.hasPendingProgressTask()) {
-      // Preserve the legacy single delayed repaint after first-screen/resize when the table
-      // has a valid non-zero viewport size, while still skipping scheduling for 0-size containers.
-      if (this.taskColCount > 0 && this.taskRowCount > 0) {
-        this.isProgressing = true;
-        this.progressPromise = new Promise<void>(resolve => {
-          this.progressResolve = resolve;
-          this.progressTimer = setTimeout(() => {
-            this.progressTimer = null;
-            if (!this.isRelease) {
-              handleTextStick(this.table);
-              this.table.scenegraph.updateNextFrame();
-            }
-            this.finishProgress();
-          }, 16);
-        });
-        return this.progressPromise;
-      }
+    if (!this.canScheduleProgress()) {
       return;
     }
     this.isProgressing = true;
+    this.pendingProgressRequest = false;
     this.progressPromise = new Promise<void>(resolve => {
       this.progressResolve = resolve;
       const scheduleStep = () => {
         this.progressTimer = setTimeout(async () => {
           this.progressTimer = null;
+          this.pendingProgressRequest = false;
           if (this.isRelease) {
             this.finishProgress();
             return;
@@ -348,12 +342,10 @@ export class SceneProxy {
             return;
           }
 
-          if (progressed) {
-            handleTextStick(this.table);
-            this.table.scenegraph.updateNextFrame();
-          }
+          handleTextStick(this.table);
+          this.table.scenegraph.updateNextFrame();
 
-          if (progressed && this.hasPendingProgressTask()) {
+          if ((progressed || this.pendingProgressRequest) && this.hasPendingProgressTask()) {
             scheduleStep();
           } else {
             this.finishProgress();
