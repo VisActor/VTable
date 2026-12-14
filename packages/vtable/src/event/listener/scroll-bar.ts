@@ -253,8 +253,20 @@ export function bindScrollBarListener(eventManager: EventManager) {
   const throttleFrozenHorizontalWheel = throttle(stateManager.updateFrozenHorizontalScrollBar, 20);
   const throttleRightFrozenHorizontalWheel = throttle(stateManager.updateRightFrozenHorizontalScrollBar, 20);
 
+  const canHandleScrollDrag = (scrollBar: typeof scenegraph.component.vScrollBar, previousRange: [number, number]) => {
+    if (eventManager._enableTableScroll) {
+      return true;
+    }
+    // The component moves its thumb before emitting scrollDrag.
+    scrollBar.setAttribute('range', previousRange);
+    return false;
+  };
+
   // 监听滚动条组件scroll事件
   scenegraph.component.vScrollBar.addEventListener('scrollDrag', (e: any) => {
+    if (!canHandleScrollDrag(scenegraph.component.vScrollBar, e.detail.pre)) {
+      return;
+    }
     if (scenegraph.table.eventManager.isDown) {
       scenegraph.table.eventManager.isDraging = true;
     }
@@ -272,6 +284,9 @@ export function bindScrollBarListener(eventManager: EventManager) {
   });
 
   scenegraph.component.hScrollBar.addEventListener('scrollDrag', (e: any) => {
+    if (!canHandleScrollDrag(scenegraph.component.hScrollBar, e.detail.pre)) {
+      return;
+    }
     if (scenegraph.table.eventManager.isDown) {
       scenegraph.table.eventManager.isDraging = true;
     }
@@ -294,6 +309,9 @@ export function bindScrollBarListener(eventManager: EventManager) {
   });
 
   scenegraph.component.frozenHScrollBar.addEventListener('scrollDrag', (e: any) => {
+    if (!canHandleScrollDrag(scenegraph.component.frozenHScrollBar, e.detail.pre)) {
+      return;
+    }
     if (scenegraph.table.eventManager.isDown) {
       scenegraph.table.eventManager.isDraging = true;
     }
@@ -309,6 +327,9 @@ export function bindScrollBarListener(eventManager: EventManager) {
   });
 
   scenegraph.component.rightFrozenHScrollBar.addEventListener('scrollDrag', (e: any) => {
+    if (!canHandleScrollDrag(scenegraph.component.rightFrozenHScrollBar, e.detail.pre)) {
+      return;
+    }
     if (scenegraph.table.eventManager.isDown) {
       scenegraph.table.eventManager.isDraging = true;
     }
