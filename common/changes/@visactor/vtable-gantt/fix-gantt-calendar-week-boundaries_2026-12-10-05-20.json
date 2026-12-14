@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "fix(gantt): keep week columns contiguous across daylight saving transitions",
+      "type": "patch",
+      "packageName": "@visactor/vtable-gantt"
+    }
+  ],
+  "packageName": "@visactor/vtable-gantt",
+  "email": "110779014+Darssal@users.noreply.github.com"
+}
