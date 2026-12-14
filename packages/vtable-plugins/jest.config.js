@@ -20,8 +20,10 @@ module.exports = {
       tsconfig: {
         resolveJsonModule: true,
         esModuleInterop: true,
+        baseUrl: __dirname,
         paths: {
           '@visactor/vtable': ['../vtable/src/index.ts'],
+          '@visactor/vtable-search': ['../vtable-search/src/index.ts'],
           '@visactor/vtable/es/*': ['../vtable/src/*'],
           '@visactor/vtable-editors': ['../vtable-editors/src/index.ts'],
           '@src/vrender': ['../vtable/src/vrender.ts'],
@@ -71,6 +73,7 @@ module.exports = {
     '^@visactor/vtable/es/ts-types$': '<rootDir>/../vtable/src/ts-types/index.ts',
     '^@visactor/vtable/es/(.*)$': '<rootDir>/../vtable/src/$1',
     '^@visactor/vtable$': path.resolve(__dirname, '../vtable/src/index.ts'),
+    '^@visactor/vtable-search$': path.resolve(__dirname, '../vtable-search/src/index.ts'),
     '^@src/vrender$': path.resolve(__dirname, '../vtable/src/vrender.ts')
   },
   setupFiles: ['./setup-mock.js']
