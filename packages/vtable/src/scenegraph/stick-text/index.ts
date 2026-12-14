@@ -284,13 +284,17 @@ function dealMergedCellGroups(
     isNumber(cellGroup.mergeEndRow)
   ) {
     const { colStart, colEnd, rowStart, rowEnd } = getCellMergeRange(cellGroup, table.scenegraph);
+    const { proxy } = table.scenegraph;
+    // A mounted row outside the viewport can still draw part of the shared merged label.
+    // Keep those rows aligned when positioning the label vertically.
+    const isVertical = updateIdKey === 'verticalStickUpdateId';
     const visibleColStart = Math.max(colStart, visibleRange.colStart);
     const visibleColEnd = Math.min(colEnd, visibleRange.colEnd);
-    const visibleRowStart = Math.max(rowStart, visibleRange.rowStart);
-    const visibleRowEnd = Math.min(rowEnd, visibleRange.rowEnd);
+    const mountedRowStart = Math.max(rowStart, isVertical ? proxy.rowStart : visibleRange.rowStart);
+    const mountedRowEnd = Math.min(rowEnd, isVertical ? proxy.rowEnd : visibleRange.rowEnd);
 
     for (let col = visibleColStart; col <= visibleColEnd; col++) {
-      for (let row = visibleRowStart; row <= visibleRowEnd; row++) {
+      for (let row = mountedRowStart; row <= mountedRowEnd; row++) {
         const singleCellGroup = table.scenegraph.getCell(col, row);
         if (singleCellGroup.role !== 'cell' || (singleCellGroup as any)[updateIdKey] === updateId) {
           continue;
