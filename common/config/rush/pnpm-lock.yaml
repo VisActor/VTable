@@ -6,11 +6,11 @@ settings:
 
 overrides:
   '@visactor/vchart': 2.1.3
-  '@visactor/vrender': 1.1.4
-  '@visactor/vrender-core': 1.1.4
-  '@visactor/vrender-kits': 1.1.4
-  '@visactor/vrender-components': 1.1.4
-  '@visactor/vrender-animate': 1.1.4
+  '@visactor/vrender': 1.1.19
+  '@visactor/vrender-core': 1.1.19
+  '@visactor/vrender-kits': 1.1.19
+  '@visactor/vrender-components': 1.1.19
+  '@visactor/vrender-animate': 1.1.19
 
 pnpmfileChecksum: sha256-XTeZQwJtKk4dimqf7175GhJCXrnq3Yh7+kwb86Bwcdo=
 
@@ -438,20 +438,20 @@ importers:
         specifier: ~1.0.17
         version: 1.0.23
       '@visactor/vrender':
-        specifier: 1.1.4
-        version: 1.1.4
+        specifier: 1.1.19
+        version: 1.1.19
       '@visactor/vrender-animate':
-        specifier: 1.1.4
-        version: 1.1.4
+        specifier: 1.1.19
+        version: 1.1.19
       '@visactor/vrender-components':
-        specifier: 1.1.4
-        version: 1.1.4
+        specifier: 1.1.19
+        version: 1.1.19
       '@visactor/vrender-core':
-        specifier: 1.1.4
-        version: 1.1.4
+        specifier: 1.1.19
+        version: 1.1.19
       '@visactor/vrender-kits':
-        specifier: 1.1.4
-        version: 1.1.4
+        specifier: 1.1.19
+        version: 1.1.19
       '@visactor/vscale':
         specifier: ~1.0.17
         version: 1.0.23
@@ -3596,23 +3596,26 @@ packages:
   '@visactor/vlayouts@1.0.23':
     resolution: {integrity: sha512-fK1f5LmuumhYanLArk5yrT4BZxu4IAmdc8WMwfB/KAvV+2dTPFuBUMWbWnDl0siQoU9SX9l/bLozUnI9n7BwBQ==}
 
-  '@visactor/vrender-animate@1.1.4':
-    resolution: {integrity: sha512-XBaCXMLSNw9E+htAEaqjby28mdINyVokNkLjKJ/ukmGobi3XX8siekXTNzCfe9M9UG4QGRTqyph848sxLB02Tw==}
+  '@visactor/vrender-animate@1.1.19':
+    resolution: {integrity: sha512-Z4E1YezHZ/auC0HUsqlnqFWVRIE4V2VmNmQZ3oNx58S+tAziqLlAW01ddoOzBxGTNEWPbijRduK2hpbJabs5dQ==}
 
-  '@visactor/vrender-components@1.1.4':
-    resolution: {integrity: sha512-N1bnIuefe6Lms7Ij8NGjKfNUYQpZ+M8RYsnjBR2So0wmnxAnXUTgqbpWDT9DiXzRF17qYSkF0HZJIdS/wN2o3Q==}
+  '@visactor/vrender-components@1.1.19':
+    resolution: {integrity: sha512-gsEndF7z+DK78o7RVcWunK4psn81+Il/3s7nq65wnOpIQNxZs2O5h3uhRBjCFrT2c+IQWgVO1+6czphs9evRoA==}
 
-  '@visactor/vrender-core@1.1.4':
-    resolution: {integrity: sha512-AyMKFohr/iK1Wc5jxvE/04MLcFI0VAR5qleDy+b2WwLi7UoeXn0tBhtzz72xIOKU1OrzvmflWsVmdnlh6ittwg==}
+  '@visactor/vrender-core@1.1.19':
+    resolution: {integrity: sha512-7tfFy7jLgP1DZpqdHICGLPZU7k1EVua3mZenOzhWT72cd/PnUNsWDGyySofvoesZH7joJndtNCuJBvYrxLsRTw==}
 
-  '@visactor/vrender-kits@1.1.4':
-    resolution: {integrity: sha512-YD1y2TWh5yl6AzpW47HPcYogk0d6KntuwUrGocXqSkLXwzsGnYntE9RvAEGTu4ketdeahh+8/0w34d6BU0Hzig==}
+  '@visactor/vrender-kits@1.1.19':
+    resolution: {integrity: sha512-b8O5afxMfEz+bexF18bz47e/h8X++MDvNFnI09rG720QkXG/ZmQxzOCkkpe0OqxONHZWLLtJXIPDG8ISny2RKA==}
 
-  '@visactor/vrender@1.1.4':
-    resolution: {integrity: sha512-+T09pS5EJ2HizxMCa3r8MuvgcWnoJpGUK2ykLZLcR6w+5kfpfbu2B8uQzetTOKn1CVIhDbuO05monfI7mCYGQA==}
+  '@visactor/vrender@1.1.19':
+    resolution: {integrity: sha512-zg+3Mx/B7/T22RoQw47hJF6pjmt9UbafK1L2zvuE8Mba9gMArfVRg7nbvx3GCCzlYgR8OB64IIXyR8HXiWL49w==}
 
   '@visactor/vscale@1.0.23':
     resolution: {integrity: sha512-XePhYuRoNAp+8MeSMuEOOvhVAlOwvM1sDT2yFxE6zdwVB2GjZk8mH+5N2xQGQWk75YmGJjlJASFtgwjlb1yWxw==}
+
+  '@visactor/vscale@1.0.29':
+    resolution: {integrity: sha512-QxwU88qcnN8Miy7BZ5frE/ejhxyTZSiuAOLwVjsByKtxmCYpvpr5EmfK0zlCc74fIB5zoFbaYnzQH9YQbXuJtA==}
 
   '@visactor/vutils-extension@2.0.20':
     resolution: {integrity: sha512-now0AqIHimJr1/+7U9cJBkZ022VAsVlVANTN8mKLVIG1C5wnEYfKYG1Ew6ghjcSmkXi1c+pdrsAsj6i+ifRlwA==}
@@ -3622,6 +3625,9 @@ packages:
 
   '@visactor/vutils@1.0.23':
     resolution: {integrity: sha512-M8SLqgdHhKN8QmQKTWD1gzEaHptpIV9pvMYvC6+VeOsqYvZZ6UdhSCAAczTYVo+m/uwcEC2JHSUspbrs8rzlRQ==}
+
+  '@visactor/vutils@1.0.29':
+    resolution: {integrity: sha512-XlumEF96CCopckjWA8qoZFDU0T53SRmsmyMVpC+jKB29yJQzwXLlQIMNPxikVbMO88RpqGbntvab4c/D35QufQ==}
 
   '@vitejs/plugin-react@3.1.0':
     resolution: {integrity: sha512-AfgcRL8ZBhAlc3BFdigClmTUMISmmzHn7sB2h9U1odvc5U/MjWXsAaz18b/WoppUTDBzxOJwo2VdClfUcItu9g==}
@@ -5927,6 +5933,10 @@ packages:
   invert-kv@1.0.0:
     resolution: {integrity: sha512-xgs2NH9AE66ucSq4cNG1nhSFghr5l6tdL15Pk+jl46bmmBapgoaY/AacXyaDznAqmGL99TiLSQgO/XazFSKYeQ==}
     engines: {node: '>=0.10.0'}
+
+  ipaddr.js@2.5.0:
+    resolution: {integrity: sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w==}
+    engines: {node: '>= 10'}
 
   is-absolute@1.0.0:
     resolution: {integrity: sha512-dOWoqflvcydARa360Gvv18DZ/gRuHKi2NU/wU5X1ZFzdYfH29nkiNZsF3mp4OJ3H4yo9Mx8A/uAGNzpzPN3yBA==}
@@ -11226,11 +11236,11 @@ snapshots:
     dependencies:
       '@visactor/vdataset': 1.0.23
       '@visactor/vlayouts': 1.0.23
-      '@visactor/vrender': 1.1.4
-      '@visactor/vrender-animate': 1.1.4
-      '@visactor/vrender-components': 1.1.4
-      '@visactor/vrender-core': 1.1.4
-      '@visactor/vrender-kits': 1.1.4
+      '@visactor/vrender': 1.1.19
+      '@visactor/vrender-animate': 1.1.19
+      '@visactor/vrender-components': 1.1.19
+      '@visactor/vrender-core': 1.1.19
+      '@visactor/vrender-kits': 1.1.19
       '@visactor/vscale': 1.0.23
       '@visactor/vutils': 1.0.23
       '@visactor/vutils-extension': 2.1.3
@@ -11263,43 +11273,48 @@ snapshots:
       '@visactor/vutils': 1.0.23
       eventemitter3: 4.0.7
 
-  '@visactor/vrender-animate@1.1.4':
+  '@visactor/vrender-animate@1.1.19':
     dependencies:
-      '@visactor/vrender-core': 1.1.4
-      '@visactor/vutils': 1.0.23
+      '@visactor/vrender-core': 1.1.19
+      '@visactor/vutils': 1.0.29
 
-  '@visactor/vrender-components@1.1.4':
+  '@visactor/vrender-components@1.1.19':
     dependencies:
-      '@visactor/vrender-animate': 1.1.4
-      '@visactor/vrender-core': 1.1.4
-      '@visactor/vrender-kits': 1.1.4
-      '@visactor/vscale': 1.0.23
-      '@visactor/vutils': 1.0.23
+      '@visactor/vrender-animate': 1.1.19
+      '@visactor/vrender-core': 1.1.19
+      '@visactor/vrender-kits': 1.1.19
+      '@visactor/vscale': 1.0.29
+      '@visactor/vutils': 1.0.29
 
-  '@visactor/vrender-core@1.1.4':
+  '@visactor/vrender-core@1.1.19':
     dependencies:
-      '@visactor/vutils': 1.0.23
+      '@visactor/vutils': 1.0.29
       color-convert: 2.0.1
 
-  '@visactor/vrender-kits@1.1.4':
+  '@visactor/vrender-kits@1.1.19':
     dependencies:
       '@resvg/resvg-js': 2.4.1
-      '@visactor/vrender-core': 1.1.4
-      '@visactor/vutils': 1.0.23
+      '@visactor/vrender-core': 1.1.19
+      '@visactor/vutils': 1.0.29
       gifuct-js: 2.1.2
+      ipaddr.js: 2.5.0
       lottie-web: 5.13.0
       roughjs: 4.6.6
 
-  '@visactor/vrender@1.1.4':
+  '@visactor/vrender@1.1.19':
     dependencies:
-      '@visactor/vrender-animate': 1.1.4
-      '@visactor/vrender-components': 1.1.4
-      '@visactor/vrender-core': 1.1.4
-      '@visactor/vrender-kits': 1.1.4
+      '@visactor/vrender-animate': 1.1.19
+      '@visactor/vrender-components': 1.1.19
+      '@visactor/vrender-core': 1.1.19
+      '@visactor/vrender-kits': 1.1.19
 
   '@visactor/vscale@1.0.23':
     dependencies:
       '@visactor/vutils': 1.0.23
+
+  '@visactor/vscale@1.0.29':
+    dependencies:
+      '@visactor/vutils': 1.0.29
 
   '@visactor/vutils-extension@2.0.20':
     dependencies:
@@ -11312,6 +11327,12 @@ snapshots:
       '@visactor/vutils': 1.0.23
 
   '@visactor/vutils@1.0.23':
+    dependencies:
+      '@turf/helpers': 6.5.0
+      '@turf/invariant': 6.5.0
+      eventemitter3: 4.0.7
+
+  '@visactor/vutils@1.0.29':
     dependencies:
       '@turf/helpers': 6.5.0
       '@turf/invariant': 6.5.0
@@ -14061,6 +14082,8 @@ snapshots:
   inversify@6.0.1: {}
 
   invert-kv@1.0.0: {}
+
+  ipaddr.js@2.5.0: {}
 
   is-absolute@1.0.0:
     dependencies:
