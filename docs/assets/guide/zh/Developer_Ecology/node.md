@@ -10,7 +10,7 @@ VTable 的 Node 服务端渲染能力由底层的渲染引擎 [VRender](https://
 const fs = require('fs');
 
 const VTable = require('@visactor/vtable');
-const Canvas = require('canvas');
+const canvas = require('canvas');
 const {Resvg} = require('@resvg/resvg-js');
 
 const generatePersons = (count) => {
@@ -115,3 +115,14 @@ fs.writeFileSync(`./list-table.png`, buffer);
   * `createImageData` 为创建 imageData 的方法
   * `loadImage` 为加载图片的方法
   * `Resvg` 为 svg 渲染的工具
+
+## Node 图片单元格
+
+使用 VRender 1.1.19 时，Node 默认拒绝远程图片和本地文件路径。可直接使用有效的 PNG、JPEG Base64 数据 URL。若要加载远程图片，请在服务端安装与 VTable 匹配的 `@visactor/vrender-kits`（本例为 1.1.19），并在创建表格前将可信域名写入配置。域名列表应由服务端维护，不能从表格记录中生成。
+
+```ts
+const { createHttpsImageSource } = require('@visactor/vrender-kits/node/image-source');
+option.modeParams.remoteImages = createHttpsImageSource({ hosts: ['images.example.com'] });
+```
+
+仅支持指定域名的 HTTPS 443 端口，拒绝重定向。下载的 PNG 或 JPEG 最大为 5 MiB，超时为 5 秒。`loadImage` 接收校验后的字节，切勿将单元格 URL 直接传入 `canvas.loadImage`。

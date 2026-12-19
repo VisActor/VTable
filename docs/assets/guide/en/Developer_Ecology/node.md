@@ -10,7 +10,7 @@ VTable's Node server rendering capabilities are provided by the underlying rende
 const fs = require('fs');
 
 const VTable = require('@visactor/vtable');
-const Canvas = require('canvas');
+const canvas = require('canvas');
 const {Resvg} = require('@resvg/resvg-js');
 
 const generatePersons = (count) => {
@@ -115,3 +115,14 @@ Among them:
   * `createImageData` is the method for creating imageData
   * `loadImage` is the method for loading images
   * `Resvg` is the tool for svg rendering
+
+## Image cells in Node.js
+
+With VRender 1.1.19, remote images and local file paths are disabled by default in Node.js. You can use valid Base64 PNG and JPEG data URLs. To enable remote images, install the matching `@visactor/vrender-kits` package (1.1.19 in this example) on the server and configure trusted hosts before creating the table. Keep the host list in server configuration and never derive it from table records.
+
+```ts
+const { createHttpsImageSource } = require('@visactor/vrender-kits/node/image-source');
+option.modeParams.remoteImages = createHttpsImageSource({ hosts: ['images.example.com'] });
+```
+
+The source accepts HTTPS on port 443 for the listed hosts and rejects redirects. PNG and JPEG downloads are limited to 5 MiB and 5 seconds. The decoder receives verified bytes. Never pass a cell URL directly to `canvas.loadImage`.

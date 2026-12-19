@@ -9,7 +9,7 @@ import {
   Text
 } from '@src/vrender';
 import { MeasureModeEnum } from '@src/vrender';
-import type { ITextMeasureOption, ITextSize } from '@visactor/vutils';
+import type { IAABBBounds, ITextMeasureOption, ITextSize } from '@visactor/vutils';
 import { isValid, TextMeasure } from '@visactor/vutils';
 
 let customAlphabetCharSet = '';
@@ -288,7 +288,7 @@ const utilTextMark = new Text({
   // autoWrapText: true
 });
 
-export function measureTextBounds(attribute: ITextGraphicAttribute) {
+export function measureTextBounds(attribute: ITextGraphicAttribute): IAABBBounds {
   utilTextMark.initAttributes({
     ...attribute,
     ignoreBuf: true
