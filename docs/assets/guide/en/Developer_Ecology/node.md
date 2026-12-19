@@ -100,11 +100,11 @@ const option: VTable.ListTableConstructorOptions = {
   canvasHeight: 700
 };
 const tableInstance = new VTable.ListTable(option);
-
-
-// export image
-const buffer = tableInstance.getImageBuffer();
-fs.writeFileSync(`./list-table.png`, buffer);
+try {
+  fs.writeFileSync('./list-table.png', tableInstance.getImageBuffer());
+} finally {
+  tableInstance.release();
+}
 ```
 
 Among them:
@@ -118,11 +118,45 @@ Among them:
 
 ## Image cells in Node.js
 
-With VRender 1.1.19, remote images and local file paths are disabled by default in Node.js. You can use valid Base64 PNG and JPEG data URLs. To enable remote images, install the matching `@visactor/vrender-kits` package (1.1.19 in this example) on the server and configure trusted hosts before creating the table. Keep the host list in server configuration and never derive it from table records.
+With VRender 1.1.19, remote images and local file paths are disabled by default in Node.js. You can use valid Base64 PNG and JPEG data URLs. For remote images, install the matching `@visactor/vrender-kits` package (1.1.19 in this example) on the server. Keep trusted hosts in server configuration and never derive them from table records.
 
-```ts
+**Wait for images to download and decode before exporting.** The text-only example above can export immediately. `getImageBuffer()` is synchronous and does not wait for images. If a cell contains a URL, an immediate export can omit the image even when `modeParams.remoteImages` allows the host.
+
+This standalone example uses VRender to validate and download the image, then passes the decoded image object to the table. Replace the example host and URL with your trusted image location. For multiple images, finish loading all of them before creating the table. If downloading or decoding fails, the example reports the error and stops before writing the PNG.
+
+```js
+const fs = require('node:fs');
+const canvas = require('canvas');
+const { ListTable } = require('@visactor/vtable');
 const { createHttpsImageSource } = require('@visactor/vrender-kits/node/image-source');
-option.modeParams.remoteImages = createHttpsImageSource({ hosts: ['images.example.com'] });
+
+const source = createHttpsImageSource({ hosts: ['images.example.com'] });
+
+// Decode verified bytes before the first render.
+async function exportAvatar(url) {
+  const bytes = await source.read(url, AbortSignal.timeout(5000));
+  const avatar = await canvas.loadImage(bytes);
+  const table = new ListTable({
+    mode: 'node',
+    modeParams: { ...canvas },
+    columns: [{ field: 'avatar', cellType: 'image', width: 100 }],
+    records: [{ avatar }],
+    showHeader: false,
+    canvasWidth: 120,
+    canvasHeight: 100
+  });
+
+  try {
+    fs.writeFileSync('./avatar.png', table.getImageBuffer());
+  } finally {
+    table.release();
+  }
+}
+
+exportAvatar('https://images.example.com/avatar.png').catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
 ```
 
-The source accepts HTTPS on port 443 for the listed hosts and rejects redirects. PNG and JPEG downloads are limited to 5 MiB and 5 seconds. The decoder receives verified bytes. Never pass a cell URL directly to `canvas.loadImage`.
+To display URL cells asynchronously, set `option.modeParams.remoteImages` to the same `source` before creating the table. This setting controls access only. The source accepts HTTPS on port 443 for the listed hosts and rejects redirects. PNG and JPEG downloads are limited to 5 MiB and 5 seconds. Never pass a cell URL directly to `canvas.loadImage`.

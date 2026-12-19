@@ -100,11 +100,11 @@ const option: VTable.ListTableConstructorOptions = {
   canvasHeight: 700
 };
 const tableInstance = new VTable.ListTable(option);
-
-
-// 导出图片
-const buffer = tableInstance.getImageBuffer();
-fs.writeFileSync(`./list-table.png`, buffer);
+try {
+  fs.writeFileSync('./list-table.png', tableInstance.getImageBuffer());
+} finally {
+  tableInstance.release();
+}
 ```
 
 其中：
@@ -118,11 +118,45 @@ fs.writeFileSync(`./list-table.png`, buffer);
 
 ## Node 图片单元格
 
-使用 VRender 1.1.19 时，Node 默认拒绝远程图片和本地文件路径。可直接使用有效的 PNG、JPEG Base64 数据 URL。若要加载远程图片，请在服务端安装与 VTable 匹配的 `@visactor/vrender-kits`（本例为 1.1.19），并在创建表格前将可信域名写入配置。域名列表应由服务端维护，不能从表格记录中生成。
+使用 VRender 1.1.19 时，Node 默认拒绝远程图片和本地文件路径。可直接使用有效的 PNG、JPEG Base64 数据 URL。若要加载远程图片，请在服务端安装与 VTable 匹配的 `@visactor/vrender-kits`（本例为 1.1.19）。可信域名由服务端配置，不能从表格记录中生成。
 
-```ts
+**导出前先等待图片下载和解码完成。** 上面的纯文本表格可以直接导出。`getImageBuffer()` 是同步方法，不会等待图片加载。如果把 URL 作为单元格值，即使已配置 `modeParams.remoteImages`，立即导出的 PNG 也可能缺图。
+
+下面的独立示例先通过 VRender 校验并下载图片，再把解码后的图片对象传入表格。请将示例域名和 URL 替换为自己的可信图片地址。多张图片应在创建表格前全部加载完成。下载或解码失败时，示例会报错并停止导出。
+
+```js
+const fs = require('node:fs');
+const canvas = require('canvas');
+const { ListTable } = require('@visactor/vtable');
 const { createHttpsImageSource } = require('@visactor/vrender-kits/node/image-source');
-option.modeParams.remoteImages = createHttpsImageSource({ hosts: ['images.example.com'] });
+
+const source = createHttpsImageSource({ hosts: ['images.example.com'] });
+
+// 首次渲染前完成已校验图片的解码。
+async function exportAvatar(url) {
+  const bytes = await source.read(url, AbortSignal.timeout(5000));
+  const avatar = await canvas.loadImage(bytes);
+  const table = new ListTable({
+    mode: 'node',
+    modeParams: { ...canvas },
+    columns: [{ field: 'avatar', cellType: 'image', width: 100 }],
+    records: [{ avatar }],
+    showHeader: false,
+    canvasWidth: 120,
+    canvasHeight: 100
+  });
+
+  try {
+    fs.writeFileSync('./avatar.png', table.getImageBuffer());
+  } finally {
+    table.release();
+  }
+}
+
+exportAvatar('https://images.example.com/avatar.png').catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
 ```
 
-仅支持指定域名的 HTTPS 443 端口，拒绝重定向。下载的 PNG 或 JPEG 最大为 5 MiB，超时为 5 秒。`loadImage` 接收校验后的字节，切勿将单元格 URL 直接传入 `canvas.loadImage`。
+如果需要直接传入 URL 并异步显示图片，可在创建表格前将同一个 `source` 设为 `option.modeParams.remoteImages`。该配置只控制访问权限。仅支持指定域名的 HTTPS 443 端口，拒绝重定向。下载的 PNG 或 JPEG 最大为 5 MiB，超时为 5 秒。切勿将单元格 URL 直接传入 `canvas.loadImage`。

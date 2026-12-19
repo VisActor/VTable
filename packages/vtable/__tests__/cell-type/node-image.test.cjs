@@ -23,10 +23,20 @@ const png = Buffer.from(
 );
 
 // 只替代绘制操作，保留单元格创建、资源状态和 Stage 生命周期。
-function createCanvas(width, height) {
-  const canvas = { width, height, getContext: () => context };
+function createCanvas(width, height, frames) {
+  // 仅记录被导出的画布实际绘制过的图片，排除其他画布的绘制。
+  const images = [];
+  const canvas = {
+    width,
+    height,
+    getContext: () => context,
+    toBuffer() {
+      frames.push(images.slice());
+      return Buffer.alloc(0);
+    }
+  };
   const context = new Proxy(
-    { canvas, measureText: () => ({ width: 10 }) },
+    { canvas, measureText: () => ({ width: 10 }), drawImage: image => images.push(image) },
     { get: (target, key) => (key in target ? target[key] : () => {}) }
   );
   return canvas;
@@ -35,10 +45,11 @@ function createCanvas(width, height) {
 // 记录解码器的原始入参，直接传递 URL 即使能“解码”也必须使测试失败。
 function imageCell(t, value, remoteImages) {
   const decoded = [];
+  const frames = [];
   const table = new ListTable({
     mode: 'node',
     modeParams: {
-      createCanvas,
+      createCanvas: (width, height) => createCanvas(width, height, frames),
       remoteImages,
       async loadImage(input) {
         decoded.push(input);
@@ -54,7 +65,7 @@ function imageCell(t, value, remoteImages) {
   t.after(() => table.release());
   const image = table.scenegraph.getCell(0, 0).getChildByName('image');
   assert.equal(image.attribute.image, value);
-  return { decoded, resource: image.resources.get(value), table };
+  return { decoded, resource: image.resources.get(value), table, frames };
 }
 
 test('Node image cells deny remote URLs by default before DNS or decoding', async t => {
@@ -184,6 +195,35 @@ for (const family of [4, 6]) {
     assert.ok(Buffer.isBuffer(decoded[0]));
   });
 }
+
+test('a synchronous export does not wait for a pending HTTPS image', async t => {
+  const stream = response({ chunks: null });
+  mockNetwork(t, { respond: () => stream });
+  const { table, resource, frames } = imageCell(t, url, allowedSource());
+  await settle();
+  assert.equal(resource.state, 'loading');
+  table.getImageBuffer();
+  assert.deepEqual(frames, [[]]);
+
+  stream.push(png);
+  stream.push(null);
+  await settle();
+  assert.equal(resource.state, 'success');
+  table.getImageBuffer();
+  assert.ok(frames[1].includes(resource.data));
+});
+
+test('a preloaded image is drawn on the first export without a second fetch or decode', async t => {
+  const { requests } = mockNetwork(t);
+  const bytes = await allowedSource().read(url, new AbortController().signal);
+  assert.deepEqual(bytes, png);
+  const avatar = { width: 1, height: 1 };
+  const { table, decoded, frames } = imageCell(t, avatar);
+  table.getImageBuffer();
+  assert.ok(frames[0].includes(avatar));
+  assert.equal(requests.length, 1);
+  assert.deepEqual(decoded, []);
+});
 
 const limit = 5 * 1024 * 1024;
 for (const [name, options] of [
