@@ -214,4 +214,43 @@ describe('树形搜索高亮回归', () => {
     expect(arrangements.some(item => item.row === 8)).toBe(false);
     expect(arrangements.some(item => item.row === 3 && item.style === '__search_component_focus')).toBe(true);
   });
+
+  test('异步搜索包含折叠子节点，按节点路径导航且不增加额外树列命中', async () => {
+    const { search, table } = createSearch();
+    const result = await search.searchAsync('信封', { timeSliceMs: 1 });
+    expect(result.status).toBe('complete');
+    expect(result.results).toHaveLength(6);
+    expect(result.results.every(item => Array.isArray(item.indexNumber) && item.col === 0)).toBe(true);
+    search.next();
+    expect(table.scrollToCell).toHaveBeenCalled();
+  });
+
+  test('异步树搜索限制到其他字段时，不通过整节点回退越过搜索范围', async () => {
+    const { search } = createSearch();
+    const result = await search.searchAsync('信封', { columns: [1] });
+    expect(result.results).toEqual([]);
+  });
+
+  test('限定树列时默认节点匹配不会命中范围外字段或未映射元数据', async () => {
+    const { table } = createTreeTableMock([
+      { 类别: '普通节点', 销售额: '范围外关键字', 元数据: '隐藏关键字' },
+      { 销售额: '范围外关键字', 元数据: '隐藏关键字' }
+    ]);
+    const search = new SearchComponent({ table: table as any, highlightMode: 'none' });
+    expect((await search.searchAsync('范围外关键字', { columns: [0] })).results).toEqual([]);
+    expect((await search.searchAsync('隐藏关键字', { columns: [0] })).results).toEqual([]);
+    expect((await search.searchAsync('普通节点', { columns: [0] })).results).toHaveLength(1);
+  });
+
+  test('自定义树回调保留原节点，限定列传入过滤字段，无范围时保持既有字段约定', async () => {
+    const node = { 类别: '普通节点', 销售额: '其他字段', 元数据: '业务节点标记' };
+    const { table } = createTreeTableMock([node]);
+    const treeQueryMethod = jest.fn((_query, original) => original.元数据 === '业务节点标记');
+    const search = new SearchComponent({ table: table as any, highlightMode: 'none', treeQueryMethod });
+    expect((await search.searchAsync('自定义匹配', { columns: [0] })).results).toHaveLength(1);
+    expect(treeQueryMethod).toHaveBeenLastCalledWith('自定义匹配', node, ['类别'], { table });
+    treeQueryMethod.mockClear();
+    await search.searchAsync('自定义匹配');
+    expect(treeQueryMethod).toHaveBeenLastCalledWith('自定义匹配', node, [], { table });
+  });
 });

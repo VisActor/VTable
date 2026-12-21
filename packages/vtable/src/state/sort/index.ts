@@ -80,6 +80,8 @@ export function dealSort(col: number, row: number, table: ListTableAPI, event: E
   table.stateManager.setSortState(sortState);
   if (headerC?.sort) {
     executeSort(sortState, table, headerC);
+    // 用户点击排序不会经过公开 updateSortState，必须在真实排序入口使旧坐标失效。
+    table.invalidateCellTextHighlights();
   }
 
   // clear cell range cache

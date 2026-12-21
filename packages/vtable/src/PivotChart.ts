@@ -287,6 +287,7 @@ export class PivotChart extends BaseTable implements PivotChartAPI {
     }
     // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
     this.resize();
+    this._cellTextHighlightDataReady = true;
     //为了确保用户监听得到这个事件 这里做了异步 确保vtable实例已经初始化完成
     setTimeout(() => {
       if (this.isReleased) {
@@ -336,215 +337,217 @@ export class PivotChart extends BaseTable implements PivotChartAPI {
       clearRowHeightCache: true
     }
   ) {
-    const internalProps = this.internalProps;
-    //维护选中状态
-    // const range = internalProps.selection.range; //保留原有单元格选中状态
-    super.updateOption(options, updateConfig);
-    this.scenegraph.updateChartState(null, undefined);
-    this.scenegraph.deactivateChart(-1, -1, true);
-    this.layoutNodeId = { seqId: 0 };
-    this.internalProps.columns = cloneDeep(options.columns);
-    this.internalProps.rows = cloneDeep(options.rows);
-    this.internalProps.indicators = !options.indicators?.length ? [] : cloneDeepSpec(options.indicators);
-    this.internalProps.columnTree =
-      options.indicatorsAsCol && !options.columns?.length && !options.columnTree ? [] : cloneDeep(options.columnTree);
-    this.internalProps.rowTree =
-      !options.indicatorsAsCol && !options.rows?.length && !options.rowTree ? [] : cloneDeep(options.rowTree);
-    options.records && (this.internalProps.records = options.records);
-    this.setCustomStateNameToSpec();
-    this._selectedDataItemsInChart = [];
-    // 更新protectedSpace
-    internalProps.columnResizeType = options.resize?.columnResizeType ?? options.columnResizeType ?? 'column';
-    internalProps.rowResizeType = options.resize?.rowResizeType ?? options.rowResizeType ?? 'row';
-    internalProps.dataConfig = { ...cloneDeep(options.dataConfig), isPivotChart: true };
-    this.internalProps.columnWidthConfig = options.columnWidthConfig;
-    this.internalProps.columnWidthConfigForRowHeader = options.columnWidthConfigForRowHeader;
-    this._axes = isArray(options.axes) ? options.axes : [];
+    return this.withCellTextHighlightMutation(() => {
+      const internalProps = this.internalProps;
+      //维护选中状态
+      // const range = internalProps.selection.range; //保留原有单元格选中状态
+      super.updateOption(options, updateConfig);
+      this.scenegraph.updateChartState(null, undefined);
+      this.scenegraph.deactivateChart(-1, -1, true);
+      this.layoutNodeId = { seqId: 0 };
+      this.internalProps.columns = cloneDeep(options.columns);
+      this.internalProps.rows = cloneDeep(options.rows);
+      this.internalProps.indicators = !options.indicators?.length ? [] : cloneDeepSpec(options.indicators);
+      this.internalProps.columnTree =
+        options.indicatorsAsCol && !options.columns?.length && !options.columnTree ? [] : cloneDeep(options.columnTree);
+      this.internalProps.rowTree =
+        !options.indicatorsAsCol && !options.rows?.length && !options.rowTree ? [] : cloneDeep(options.rowTree);
+      options.records && (this.internalProps.records = options.records);
+      this.setCustomStateNameToSpec();
+      this._selectedDataItemsInChart = [];
+      // 更新protectedSpace
+      internalProps.columnResizeType = options.resize?.columnResizeType ?? options.columnResizeType ?? 'column';
+      internalProps.rowResizeType = options.resize?.rowResizeType ?? options.rowResizeType ?? 'row';
+      internalProps.dataConfig = { ...cloneDeep(options.dataConfig), isPivotChart: true };
+      this.internalProps.columnWidthConfig = options.columnWidthConfig;
+      this.internalProps.columnWidthConfigForRowHeader = options.columnWidthConfigForRowHeader;
+      this._axes = isArray(options.axes) ? options.axes : [];
 
-    //TODO 这里需要加上判断 dataConfig是否有配置变化
-    // if (options.rows || options.columns) {
+      //TODO 这里需要加上判断 dataConfig是否有配置变化
+      // if (options.rows || options.columns) {
 
-    let columnDimensionTree;
-    let rowDimensionTree;
-    if (options.columnTree) {
-      if (options.indicatorsAsCol !== false) {
-        this.internalProps.columnTree = supplementIndicatorNodesForCustomTree(
-          this.internalProps.columnTree,
-          options.indicators
+      let columnDimensionTree;
+      let rowDimensionTree;
+      if (options.columnTree) {
+        if (options.indicatorsAsCol !== false) {
+          this.internalProps.columnTree = supplementIndicatorNodesForCustomTree(
+            this.internalProps.columnTree,
+            options.indicators
+          );
+        }
+        columnDimensionTree = new DimensionTree(
+          (this.internalProps.columnTree as ITreeLayoutHeadNode[]) ?? [],
+          this.layoutNodeId
         );
+      }
+      if (options.rowTree) {
+        if (options.indicatorsAsCol === false) {
+          this.internalProps.rowTree = supplementIndicatorNodesForCustomTree(
+            this.internalProps.rowTree,
+            options.indicators
+          );
+        }
+        rowDimensionTree = new DimensionTree(
+          (this.internalProps.rowTree as ITreeLayoutHeadNode[]) ?? [],
+          this.layoutNodeId
+        );
+      }
+      const rowKeys = rowDimensionTree?.dimensionKeys?.count
+        ? rowDimensionTree.dimensionKeys.valueArr()
+        : options.rows?.reduce((keys, rowObj) => {
+            if (typeof rowObj === 'string') {
+              keys.push(rowObj);
+            } else {
+              keys.push(rowObj.dimensionKey);
+            }
+            return keys;
+          }, []) ?? [];
+      const columnKeys = columnDimensionTree?.dimensionKeys?.count
+        ? columnDimensionTree.dimensionKeys.valueArr()
+        : options.columns?.reduce((keys, columnObj) => {
+            if (typeof columnObj === 'string') {
+              keys.push(columnObj);
+            } else {
+              keys.push(columnObj.dimensionKey);
+            }
+            return keys;
+          }, []) ?? [];
+      const indicatorKeys =
+        options.indicators?.reduce((keys, indicatorObj) => {
+          if (typeof indicatorObj === 'string') {
+            keys.push(indicatorObj);
+          } else {
+            keys.push(indicatorObj.indicatorKey);
+          }
+          return keys;
+        }, []) ?? [];
+
+      this.internalProps.dataConfig.collectValuesBy = this._generateCollectValuesConfig(columnKeys, rowKeys);
+      this.internalProps.dataConfig.aggregationRules = this._generateAggregationRules();
+      this.internalProps.dataConfig.dimensionSortArray = this._getDimensionSortArray();
+      this.dataset = new Dataset(
+        this.internalProps.dataConfig,
+        // null,
+        rowKeys,
+        columnKeys,
+        indicatorKeys,
+        this.internalProps.indicators,
+        options.indicatorsAsCol ?? true,
+        options.records ?? this.internalProps.records,
+        undefined,
+        undefined,
+        this.internalProps.columnTree,
+        this.internalProps.rowTree,
+        true
+      );
+      if (this.options.indicatorsAsCol && checkHasCartesianChart(this.internalProps.indicators)) {
+        const supplyAxisNode = (nodes: IHeaderTreeDefine[]) => {
+          nodes.forEach((node: IHeaderTreeDefine) => {
+            if ((node.children as IHeaderTreeDefine[])?.length) {
+              supplyAxisNode(node.children as IHeaderTreeDefine[]);
+            } else {
+              // 在指标在列上的透视图中，主指标轴（离散轴）显示在左侧，因此需要在原先行表头的布局中最右侧加入一列，用来显示坐标轴
+              // 加入的这一列dimensionKey配置为'axis'，在后续行列计算维度时需要注意，这一列是为了显示坐标轴加入的，不在行列维度信息内
+              node.children = [
+                {
+                  dimensionKey: 'axis',
+                  value: ''
+                }
+              ];
+            }
+          });
+        };
+        if (this.dataset.rowHeaderTree?.length) {
+          supplyAxisNode(this.dataset.rowHeaderTree);
+        } else {
+          this.dataset.rowHeaderTree = [
+            {
+              dimensionKey: 'axis',
+              value: ''
+            }
+          ];
+        }
+      }
+
+      if (!options.columnTree) {
+        if (options.indicatorsAsCol !== false) {
+          this.dataset.colHeaderTree = supplementIndicatorNodesForCustomTree(
+            this.dataset.colHeaderTree,
+            options.indicators
+          );
+        }
+      }
+
+      if (!options.rowTree) {
+        if (options.indicatorsAsCol === false) {
+          this.dataset.rowHeaderTree = supplementIndicatorNodesForCustomTree(
+            this.dataset.rowHeaderTree,
+            options.indicators
+          );
+        }
       }
       columnDimensionTree = new DimensionTree(
-        (this.internalProps.columnTree as ITreeLayoutHeadNode[]) ?? [],
+        (this.dataset.colHeaderTree as ITreeLayoutHeadNode[]) ?? [],
         this.layoutNodeId
       );
-    }
-    if (options.rowTree) {
-      if (options.indicatorsAsCol === false) {
-        this.internalProps.rowTree = supplementIndicatorNodesForCustomTree(
-          this.internalProps.rowTree,
-          options.indicators
-        );
-      }
+
       rowDimensionTree = new DimensionTree(
-        (this.internalProps.rowTree as ITreeLayoutHeadNode[]) ?? [],
+        (this.dataset.rowHeaderTree as ITreeLayoutHeadNode[]) ?? [],
         this.layoutNodeId
       );
-    }
-    const rowKeys = rowDimensionTree?.dimensionKeys?.count
-      ? rowDimensionTree.dimensionKeys.valueArr()
-      : options.rows?.reduce((keys, rowObj) => {
-          if (typeof rowObj === 'string') {
-            keys.push(rowObj);
-          } else {
-            keys.push(rowObj.dimensionKey);
-          }
-          return keys;
-        }, []) ?? [];
-    const columnKeys = columnDimensionTree?.dimensionKeys?.count
-      ? columnDimensionTree.dimensionKeys.valueArr()
-      : options.columns?.reduce((keys, columnObj) => {
-          if (typeof columnObj === 'string') {
-            keys.push(columnObj);
-          } else {
-            keys.push(columnObj.dimensionKey);
-          }
-          return keys;
-        }, []) ?? [];
-    const indicatorKeys =
-      options.indicators?.reduce((keys, indicatorObj) => {
-        if (typeof indicatorObj === 'string') {
-          keys.push(indicatorObj);
+
+      internalProps.layoutMap = new PivotHeaderLayoutMap(this, this.dataset, columnDimensionTree, rowDimensionTree);
+      // else {
+      //   console.warn('VTable Warn: your option is invalid, please check it!');
+      //   return this;
+      // }
+
+      // 更新表头
+      this.refreshHeader();
+      this.internalProps.useOneRowHeightFillAll = false;
+
+      // this.hasMedia = null; // 避免重复绑定
+      // 清空目前数据
+      if (internalProps.releaseList) {
+        internalProps.releaseList.forEach(releaseObj => releaseObj?.release?.());
+        internalProps.releaseList = null;
+      }
+      // // 恢复selection状态
+      // internalProps.selection.range = range;
+      // this._updateSize();
+      // 传入新数据
+      // if (options.dataSource) {
+      //   _setDataSource(this, options.dataSource);
+      // }else
+      // 清空单元格内容
+      this.scenegraph.clearCells();
+      // this.internalProps.frozenColCount = this.options.frozenColCount || this.rowHeaderLevelCount;
+      // 生成单元格场景树
+      this.scenegraph.createSceneGraph();
+      if (options.title) {
+        const Title = Factory.getComponent('title') as ITitleComponent;
+        this.internalProps.title = new Title(options.title, this);
+        // this.scenegraph.resize();//下面有个resize了 所以这个可以去掉
+      }
+      if (this.options.emptyTip) {
+        if (this.internalProps.emptyTip) {
+          this.internalProps.emptyTip?.resetVisible();
         } else {
-          keys.push(indicatorObj.indicatorKey);
+          const EmptyTip = Factory.getComponent('emptyTip') as IEmptyTipComponent;
+          this.internalProps.emptyTip = new EmptyTip(this.options.emptyTip, this);
+          this.internalProps.emptyTip?.resetVisible();
         }
-        return keys;
-      }, []) ?? [];
-
-    this.internalProps.dataConfig.collectValuesBy = this._generateCollectValuesConfig(columnKeys, rowKeys);
-    this.internalProps.dataConfig.aggregationRules = this._generateAggregationRules();
-    this.internalProps.dataConfig.dimensionSortArray = this._getDimensionSortArray();
-    this.dataset = new Dataset(
-      this.internalProps.dataConfig,
-      // null,
-      rowKeys,
-      columnKeys,
-      indicatorKeys,
-      this.internalProps.indicators,
-      options.indicatorsAsCol ?? true,
-      options.records ?? this.internalProps.records,
-      undefined,
-      undefined,
-      this.internalProps.columnTree,
-      this.internalProps.rowTree,
-      true
-    );
-    if (this.options.indicatorsAsCol && checkHasCartesianChart(this.internalProps.indicators)) {
-      const supplyAxisNode = (nodes: IHeaderTreeDefine[]) => {
-        nodes.forEach((node: IHeaderTreeDefine) => {
-          if ((node.children as IHeaderTreeDefine[])?.length) {
-            supplyAxisNode(node.children as IHeaderTreeDefine[]);
-          } else {
-            // 在指标在列上的透视图中，主指标轴（离散轴）显示在左侧，因此需要在原先行表头的布局中最右侧加入一列，用来显示坐标轴
-            // 加入的这一列dimensionKey配置为'axis'，在后续行列计算维度时需要注意，这一列是为了显示坐标轴加入的，不在行列维度信息内
-            node.children = [
-              {
-                dimensionKey: 'axis',
-                value: ''
-              }
-            ];
-          }
-        });
-      };
-      if (this.dataset.rowHeaderTree?.length) {
-        supplyAxisNode(this.dataset.rowHeaderTree);
-      } else {
-        this.dataset.rowHeaderTree = [
-          {
-            dimensionKey: 'axis',
-            value: ''
-          }
-        ];
       }
-    }
-
-    if (!options.columnTree) {
-      if (options.indicatorsAsCol !== false) {
-        this.dataset.colHeaderTree = supplementIndicatorNodesForCustomTree(
-          this.dataset.colHeaderTree,
-          options.indicators
-        );
-      }
-    }
-
-    if (!options.rowTree) {
-      if (options.indicatorsAsCol === false) {
-        this.dataset.rowHeaderTree = supplementIndicatorNodesForCustomTree(
-          this.dataset.rowHeaderTree,
-          options.indicators
-        );
-      }
-    }
-    columnDimensionTree = new DimensionTree(
-      (this.dataset.colHeaderTree as ITreeLayoutHeadNode[]) ?? [],
-      this.layoutNodeId
-    );
-
-    rowDimensionTree = new DimensionTree(
-      (this.dataset.rowHeaderTree as ITreeLayoutHeadNode[]) ?? [],
-      this.layoutNodeId
-    );
-
-    internalProps.layoutMap = new PivotHeaderLayoutMap(this, this.dataset, columnDimensionTree, rowDimensionTree);
-    // else {
-    //   console.warn('VTable Warn: your option is invalid, please check it!');
-    //   return this;
-    // }
-
-    // 更新表头
-    this.refreshHeader();
-    this.internalProps.useOneRowHeightFillAll = false;
-
-    // this.hasMedia = null; // 避免重复绑定
-    // 清空目前数据
-    if (internalProps.releaseList) {
-      internalProps.releaseList.forEach(releaseObj => releaseObj?.release?.());
-      internalProps.releaseList = null;
-    }
-    // // 恢复selection状态
-    // internalProps.selection.range = range;
-    // this._updateSize();
-    // 传入新数据
-    // if (options.dataSource) {
-    //   _setDataSource(this, options.dataSource);
-    // }else
-    // 清空单元格内容
-    this.scenegraph.clearCells();
-    // this.internalProps.frozenColCount = this.options.frozenColCount || this.rowHeaderLevelCount;
-    // 生成单元格场景树
-    this.scenegraph.createSceneGraph();
-    if (options.title) {
-      const Title = Factory.getComponent('title') as ITitleComponent;
-      this.internalProps.title = new Title(options.title, this);
-      // this.scenegraph.resize();//下面有个resize了 所以这个可以去掉
-    }
-    if (this.options.emptyTip) {
-      if (this.internalProps.emptyTip) {
-        this.internalProps.emptyTip?.resetVisible();
-      } else {
-        const EmptyTip = Factory.getComponent('emptyTip') as IEmptyTipComponent;
-        this.internalProps.emptyTip = new EmptyTip(this.options.emptyTip, this);
-        this.internalProps.emptyTip?.resetVisible();
-      }
-    }
-    // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
-    this.resize();
-    setTimeout(() => {
-      // // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
-      // this.resize();
-      this.fireListeners(TABLE_EVENT_TYPE.UPDATED, null);
-    }, 0);
-    return new Promise(resolve => {
-      setTimeout(resolve, 0);
+      // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
+      this.resize();
+      setTimeout(() => {
+        // // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
+        // this.resize();
+        this.fireListeners(TABLE_EVENT_TYPE.UPDATED, null);
+      }, 0);
+      return new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
   }
   updatePagination() {
@@ -844,37 +847,39 @@ export class PivotChart extends BaseTable implements PivotChartAPI {
     // 调用布局类 布局数据结构调整为移动位置后的
     const moveContext = (this.internalProps.layoutMap as PivotHeaderLayoutMap).moveHeaderPosition(source, target);
     if (moveContext) {
-      if (moveContext.moveType === 'column') {
-        // 是扁平数据结构 需要将二维数组this.records进行调整
-        if (this.options.records?.[0]?.constructor === Array) {
-          for (let row = 0; row < (this.internalProps.records as Array<any>).length; row++) {
-            const sourceColumns = (this.internalProps.records[row] as unknown as number[]).splice(
-              moveContext.sourceIndex - this.rowHeaderLevelCount,
+      return this.withCellTextHighlightViewMutation(() => {
+        if (moveContext.moveType === 'column') {
+          // 是扁平数据结构 需要将二维数组this.records进行调整
+          if (this.options.records?.[0]?.constructor === Array) {
+            for (let row = 0; row < (this.internalProps.records as Array<any>).length; row++) {
+              const sourceColumns = (this.internalProps.records[row] as unknown as number[]).splice(
+                moveContext.sourceIndex - this.rowHeaderLevelCount,
+                moveContext.sourceSize
+              );
+              sourceColumns.unshift((moveContext.targetIndex as any) - this.rowHeaderLevelCount, 0 as any);
+              Array.prototype.splice.apply(this.internalProps.records[row] as unknown as number[], sourceColumns);
+            }
+          }
+          //colWidthsMap 中存储着每列的宽度 根据移动 sourceCol targetCol 调整其中的位置
+          this.colWidthsMap.adjustOrder(moveContext.sourceIndex, moveContext.targetIndex, moveContext.sourceSize);
+          //下面代码取自refreshHeader列宽设置逻辑
+          //设置列宽极限值 TODO 目前是有问题的 最大最小宽度限制 移动列位置后不正确
+          this.setMinMaxLimitWidth();
+        } else if (moveContext.moveType === 'row') {
+          // 是扁平数据结构 需要将二维数组this.records进行调整
+          if (this.options.records?.[0]?.constructor === Array) {
+            const sourceRows = (this.internalProps.records as unknown as number[]).splice(
+              moveContext.sourceIndex - this.columnHeaderLevelCount,
               moveContext.sourceSize
             );
-            sourceColumns.unshift((moveContext.targetIndex as any) - this.rowHeaderLevelCount, 0 as any);
-            Array.prototype.splice.apply(this.internalProps.records[row] as unknown as number[], sourceColumns);
+            sourceRows.unshift((moveContext.targetIndex as any) - this.columnHeaderLevelCount, 0 as any);
+            Array.prototype.splice.apply(this.internalProps.records, sourceRows);
           }
+          //colWidthsMap 中存储着每列的宽度 根据移动 sourceCol targetCol 调整其中的位置
+          this.rowHeightsMap.adjustOrder(moveContext.sourceIndex, moveContext.targetIndex, moveContext.sourceSize);
         }
-        //colWidthsMap 中存储着每列的宽度 根据移动 sourceCol targetCol 调整其中的位置
-        this.colWidthsMap.adjustOrder(moveContext.sourceIndex, moveContext.targetIndex, moveContext.sourceSize);
-        //下面代码取自refreshHeader列宽设置逻辑
-        //设置列宽极限值 TODO 目前是有问题的 最大最小宽度限制 移动列位置后不正确
-        this.setMinMaxLimitWidth();
-      } else if (moveContext.moveType === 'row') {
-        // 是扁平数据结构 需要将二维数组this.records进行调整
-        if (this.options.records?.[0]?.constructor === Array) {
-          const sourceRows = (this.internalProps.records as unknown as number[]).splice(
-            moveContext.sourceIndex - this.columnHeaderLevelCount,
-            moveContext.sourceSize
-          );
-          sourceRows.unshift((moveContext.targetIndex as any) - this.columnHeaderLevelCount, 0 as any);
-          Array.prototype.splice.apply(this.internalProps.records, sourceRows);
-        }
-        //colWidthsMap 中存储着每列的宽度 根据移动 sourceCol targetCol 调整其中的位置
-        this.rowHeightsMap.adjustOrder(moveContext.sourceIndex, moveContext.targetIndex, moveContext.sourceSize);
-      }
-      return moveContext;
+        return moveContext;
+      });
     }
     return null;
   }
@@ -1299,11 +1304,13 @@ export class PivotChart extends BaseTable implements PivotChartAPI {
    * @private
    */
   private _executeFilterUpdate(filterRules: FilterRules): void {
-    this.internalProps.dataConfig.filterRules = filterRules;
-    this.dataset.updateFilterRules(filterRules);
-    clearChartCacheImage(this.scenegraph);
-    updateChartData(this.scenegraph);
-    this.render();
+    return this.withCellTextHighlightMutation(() => {
+      this.internalProps.dataConfig.filterRules = filterRules;
+      this.dataset.updateFilterRules(filterRules);
+      clearChartCacheImage(this.scenegraph);
+      updateChartData(this.scenegraph);
+      this.render();
+    });
   }
   clearChartCacheImage(col?: number, row?: number) {
     if (isNumber(col) && isNumber(row)) {
@@ -1625,74 +1632,76 @@ export class PivotChart extends BaseTable implements PivotChartAPI {
    * @param sort
    */
   setRecords(records: Array<any>): void {
-    this.stateManager.endResizeIfResizing();
-    this.internalProps.layoutMap.release();
-    clearChartRenderQueue();
-    this.scenegraph.updateChartState(null, undefined);
-    this.scenegraph.deactivateChart(-1, -1, true);
-    const oldHoverState = { col: this.stateManager.hover.cellPos.col, row: this.stateManager.hover.cellPos.row };
-    this.options.records = this.internalProps.records = records;
-    const options = this.options;
-    const internalProps = this.internalProps;
+    return this.withCellTextHighlightMutation(() => {
+      this.stateManager.endResizeIfResizing();
+      this.internalProps.layoutMap.release();
+      clearChartRenderQueue();
+      this.scenegraph.updateChartState(null, undefined);
+      this.scenegraph.deactivateChart(-1, -1, true);
+      const oldHoverState = { col: this.stateManager.hover.cellPos.col, row: this.stateManager.hover.cellPos.row };
+      this.options.records = this.internalProps.records = records;
+      const options = this.options;
+      const internalProps = this.internalProps;
 
-    this.dataset.setRecords(records);
-    let columnDimensionTree;
-    let rowDimensionTree;
-    if (options.columnTree) {
-      columnDimensionTree = internalProps.layoutMap.columnDimensionTree;
-    } else {
-      columnDimensionTree = new DimensionTree(
-        (this.dataset.colHeaderTree as ITreeLayoutHeadNode[]) ?? [],
-        this.layoutNodeId
-      );
-    }
-    if (options.rowTree) {
-      rowDimensionTree = internalProps.layoutMap.rowDimensionTree;
-    } else {
-      rowDimensionTree = new DimensionTree(
-        (this.dataset.rowHeaderTree as ITreeLayoutHeadNode[]) ?? [],
-        this.layoutNodeId
-      );
-    }
-    internalProps.layoutMap = new PivotHeaderLayoutMap(this, this.dataset, columnDimensionTree, rowDimensionTree);
-
-    // 更新表头
-    this.refreshHeader();
-    this.internalProps.useOneRowHeightFillAll = false;
-
-    // 清空单元格内容
-    this.scenegraph.clearCells();
-    // this.internalProps.frozenColCount = this.options.frozenColCount || this.rowHeaderLevelCount;
-    // 生成单元格场景树
-    this.clearCellStyleCache();
-    this.scenegraph.createSceneGraph();
-    this.stateManager.updateHoverPos(oldHoverState.col, oldHoverState.row);
-    // if (this.internalProps.title && !this.internalProps.title.isReleased) {
-    //   this._updateSize();
-    //   this.internalProps.title.resize();
-    //   this.scenegraph.resize();
-    // }
-    let isHasComponent = false;
-    if (this.internalProps.title || this.internalProps.legends) {
-      this._updateSize();
-      isHasComponent = true;
-    }
-    // 组件布局优先级仅影响 title/legend 的布局与可用绘制区域缩减顺序
-    const layoutOrder = this.options.componentLayoutOrder ?? ['legend', 'title'];
-    layoutOrder.forEach(component => {
-      if (component === 'legend') {
-        this.internalProps.legends?.forEach(legend => {
-          legend?.resize();
-        });
-      } else if (component === 'title') {
-        this.internalProps.title?.resize();
+      this.dataset.setRecords(records);
+      let columnDimensionTree;
+      let rowDimensionTree;
+      if (options.columnTree) {
+        columnDimensionTree = internalProps.layoutMap.columnDimensionTree;
+      } else {
+        columnDimensionTree = new DimensionTree(
+          (this.dataset.colHeaderTree as ITreeLayoutHeadNode[]) ?? [],
+          this.layoutNodeId
+        );
       }
-    });
-    if (isHasComponent) {
-      this.scenegraph.resize();
-    }
+      if (options.rowTree) {
+        rowDimensionTree = internalProps.layoutMap.rowDimensionTree;
+      } else {
+        rowDimensionTree = new DimensionTree(
+          (this.dataset.rowHeaderTree as ITreeLayoutHeadNode[]) ?? [],
+          this.layoutNodeId
+        );
+      }
+      internalProps.layoutMap = new PivotHeaderLayoutMap(this, this.dataset, columnDimensionTree, rowDimensionTree);
 
-    this.eventManager.updateEventBinder();
+      // 更新表头
+      this.refreshHeader();
+      this.internalProps.useOneRowHeightFillAll = false;
+
+      // 清空单元格内容
+      this.scenegraph.clearCells();
+      // this.internalProps.frozenColCount = this.options.frozenColCount || this.rowHeaderLevelCount;
+      // 生成单元格场景树
+      this.clearCellStyleCache();
+      this.scenegraph.createSceneGraph();
+      this.stateManager.updateHoverPos(oldHoverState.col, oldHoverState.row);
+      // if (this.internalProps.title && !this.internalProps.title.isReleased) {
+      //   this._updateSize();
+      //   this.internalProps.title.resize();
+      //   this.scenegraph.resize();
+      // }
+      let isHasComponent = false;
+      if (this.internalProps.title || this.internalProps.legends) {
+        this._updateSize();
+        isHasComponent = true;
+      }
+      // 组件布局优先级仅影响 title/legend 的布局与可用绘制区域缩减顺序
+      const layoutOrder = this.options.componentLayoutOrder ?? ['legend', 'title'];
+      layoutOrder.forEach(component => {
+        if (component === 'legend') {
+          this.internalProps.legends?.forEach(legend => {
+            legend?.resize();
+          });
+        } else if (component === 'title') {
+          this.internalProps.title?.resize();
+        }
+      });
+      if (isHasComponent) {
+        this.scenegraph.resize();
+      }
+
+      this.eventManager.updateEventBinder();
+    });
   }
 
   _hasCustomRenderOrLayout() {

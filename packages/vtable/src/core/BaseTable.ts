@@ -112,6 +112,8 @@ import type { IMenuHandler } from '../components/menu/dom/MenuHandler';
 import type {
   BaseTableAPI,
   BaseTableConstructorOptions,
+  CellTextHighlight,
+  CellTextHighlightProvider,
   IBaseTableProtected,
   ListTableProtected
 } from '../ts-types/base-table';
@@ -195,6 +197,172 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
   _widthAdaptiveMode: WidthAdaptiveModeDef;
   _heightAdaptiveMode: HeightAdaptiveModeDef;
   customRender?: ICustomRender;
+  private cellTextHighlightProviders = new Map<
+    string,
+    { provider: CellTextHighlightProvider; onInvalidate?: () => void }
+  >();
+  private _cellTextHighlightRevision = 0;
+  private _cellTextHighlightViewRevision = 0;
+  private _cellTextHighlightRenderRevision = 0;
+  private _cellTextHighlightGeometryRevision = 0;
+  protected _cellTextHighlightDataReady = false;
+
+  /** 具体表格完成首次同步布局后为 true，后续数据更新不重置该状态。 */
+  get cellTextHighlightDataReady(): boolean {
+    return this._cellTextHighlightDataReady;
+  }
+
+  /** 在操作前取消旧任务，收尾时也使失效回调或业务渲染中建立的中间快照过期。 */
+  protected withCellTextHighlightMutation<T>(mutate: () => T, enabled = true): T {
+    if (!enabled) {
+      return mutate();
+    }
+    this.invalidateCellTextHighlights();
+    try {
+      return mutate();
+    } finally {
+      this.invalidateCellTextHighlights();
+    }
+  }
+
+  /** 纯坐标变化保留数据版本，但同样在正常或异常收尾撤销中间坐标快照。 */
+  protected withCellTextHighlightViewMutation<T>(mutate: () => T, enabled = true): T {
+    if (!enabled) {
+      return mutate();
+    }
+    this.invalidateCellTextHighlightView();
+    try {
+      return mutate();
+    } finally {
+      this.invalidateCellTextHighlightView();
+    }
+  }
+
+  get cellTextHighlightGeometryRevision(): number {
+    return this._cellTextHighlightGeometryRevision;
+  }
+  private cellTextHighlightViewport?: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    rows: number;
+    cols: number;
+    frozenRows: number;
+    frozenCols: number;
+    bottomFrozenRows: number;
+    rightFrozenCols: number;
+    rowStart: number;
+    rowEnd: number;
+    colStart: number;
+    colEnd: number;
+  };
+
+  /** 高亮只为真实可见内容计算装饰，场景缓冲保持原生文字布局。 */
+  isCellTextHighlightVisible(col: number, row: number): boolean {
+    let viewport = this.cellTextHighlightViewport;
+    if (
+      !viewport ||
+      viewport.left !== this.scrollLeft ||
+      viewport.top !== this.scrollTop ||
+      viewport.width !== this.tableNoFrameWidth ||
+      viewport.height !== this.tableNoFrameHeight ||
+      viewport.rows !== this.rowCount ||
+      viewport.cols !== this.colCount ||
+      viewport.frozenRows !== this.frozenRowCount ||
+      viewport.frozenCols !== this.frozenColCount ||
+      viewport.bottomFrozenRows !== this.bottomFrozenRowCount ||
+      viewport.rightFrozenCols !== this.rightFrozenColCount
+    ) {
+      const rows = this.getBodyVisibleRowRange();
+      const cols = this.getBodyVisibleColRange();
+      if (!rows || !cols) {
+        return false;
+      }
+      viewport = this.cellTextHighlightViewport = {
+        left: this.scrollLeft,
+        top: this.scrollTop,
+        width: this.tableNoFrameWidth,
+        height: this.tableNoFrameHeight,
+        rows: this.rowCount,
+        cols: this.colCount,
+        frozenRows: this.frozenRowCount,
+        frozenCols: this.frozenColCount,
+        bottomFrozenRows: this.bottomFrozenRowCount,
+        rightFrozenCols: this.rightFrozenColCount,
+        rowStart: rows.rowStart,
+        rowEnd: rows.rowEnd,
+        colStart: cols.colStart,
+        colEnd: cols.colEnd
+      };
+    }
+    const visibleRow =
+      row < this.frozenRowCount ||
+      row >= this.rowCount - this.bottomFrozenRowCount ||
+      (row >= viewport.rowStart && row <= viewport.rowEnd);
+    const visibleCol =
+      col < this.frozenColCount ||
+      col >= this.colCount - this.rightFrozenColCount ||
+      (col >= viewport.colStart && col <= viewport.colEnd);
+    return visibleRow && visibleCol;
+  }
+
+  get cellTextHighlightRenderRevision(): number {
+    return this._cellTextHighlightRenderRevision;
+  }
+
+  get cellTextHighlightRevision(): number {
+    return this._cellTextHighlightRevision;
+  }
+
+  get cellTextHighlightViewRevision(): number {
+    return this._cellTextHighlightViewRevision;
+  }
+
+  get hasCellTextHighlight(): boolean {
+    return this.cellTextHighlightProviders.size > 0;
+  }
+
+  registerCellTextHighlight(id: string, provider: CellTextHighlightProvider, onInvalidate?: () => void): () => void {
+    const registration = { provider, onInvalidate };
+    this.cellTextHighlightProviders.set(id, registration);
+    this._cellTextHighlightRenderRevision++;
+    return () => {
+      if (this.cellTextHighlightProviders.get(id) === registration) {
+        this.cellTextHighlightProviders.delete(id);
+        this._cellTextHighlightRenderRevision++;
+      }
+    };
+  }
+
+  getCellTextHighlight(col: number, row: number, text: string): CellTextHighlight | undefined {
+    for (const { provider } of this.cellTextHighlightProviders.values()) {
+      const highlight = provider({ col, row, text, table: this });
+      if (highlight?.ranges.length) {
+        return highlight;
+      }
+    }
+    return undefined;
+  }
+
+  /** 数据或列视图变化时使查询状态失效，关键字仍由插件保留。 */
+  invalidateCellTextHighlights(): void {
+    this._cellTextHighlightRevision++;
+    this.invalidateCellTextHighlightView();
+  }
+
+  /** 纯层级展开只改变可见坐标，不使依赖原始树路径的查询失效。 */
+  invalidateCellTextHighlightView(): void {
+    this._cellTextHighlightViewRevision++;
+    this._cellTextHighlightRenderRevision++;
+    this.cellTextHighlightViewport = undefined;
+    [...this.cellTextHighlightProviders.values()].forEach(({ onInvalidate }) => onInvalidate?.());
+  }
+
+  private invalidateCellTextHighlightGeometry(): void {
+    this._cellTextHighlightGeometryRevision++;
+    this.cellTextHighlightViewport = undefined;
+  }
 
   canvasWidth?: number;
   canvasHeight?: number;
@@ -791,29 +959,15 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
    * 设置冻结列数 会自动刷新渲染节点
    */
   set frozenColCount(frozenColCount: number) {
-    // 此情况将frozenColCount设为0（显示效果一致）
-    if (frozenColCount >= this.colCount) {
-      frozenColCount = 0;
-    }
-    // const oldFrozenColCount = this.internalProps.frozenColCount;
-    this.internalProps.frozenColCount = frozenColCount;
-    this.options.frozenColCount = frozenColCount;
-
-    // 纠正frozenColCount的值;
-    const maxFrozenWidth = this._getMaxFrozenWidth();
-    // if (this.tableNoFrameWidth - this.getColsWidth(0, frozenColCount - 1) <= 120) {
-    if (!this.options.scrollFrozenCols && this.getColsWidth(0, frozenColCount - 1) > maxFrozenWidth) {
-      if (this.internalProps.unfreezeAllOnExceedsMaxWidth) {
-        this.internalProps.frozenColCount = 0;
-      } else {
-        const computedFrozenColCount = this._getComputedFrozenColCount(frozenColCount);
-        this.internalProps.frozenColCount = computedFrozenColCount;
-      }
-    }
-    this.stateManager.setFrozenCol(this.internalProps.frozenColCount);
+    this.applyFrozenColCount(frozenColCount);
   }
-  /** 设置冻结的行数 */
+  /** 设置冻结的列数，与属性赋值共用几何及视口失效流程。 */
   setFrozenColCount(frozenColCount: number) {
+    this.applyFrozenColCount(frozenColCount);
+  }
+
+  private applyFrozenColCount(frozenColCount: number) {
+    this.invalidateCellTextHighlightGeometry();
     if (frozenColCount >= this.colCount) {
       frozenColCount = 0;
     }
@@ -839,6 +993,7 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
    * 当冻结列的宽度过宽时调用该函数
    */
   _setFrozenColCount(frozenColCount: number) {
+    this.invalidateCellTextHighlightGeometry();
     // 此情况将frozenColCount设为0（显示效果一致）
     if (frozenColCount >= this.colCount) {
       frozenColCount = 0;
@@ -868,6 +1023,7 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
    * 设置冻结行数 会自动刷新渲染节点
    */
   set frozenRowCount(frozenRowCount: number) {
+    this.invalidateCellTextHighlightGeometry();
     this.internalProps.frozenRowCount = frozenRowCount;
     this.options.frozenRowCount = frozenRowCount;
     this.stateManager.setFrozenRow(this.internalProps.frozenRowCount);
@@ -884,6 +1040,7 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
   }
 
   set rightFrozenColCount(rightFrozenColCount: number) {
+    this.invalidateCellTextHighlightGeometry();
     this.scenegraph.dealWidthRightFrozen(rightFrozenColCount);
   }
 
@@ -892,6 +1049,7 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
   }
 
   set bottomFrozenRowCount(bottomFrozenRowCount: number) {
+    this.invalidateCellTextHighlightGeometry();
     this.scenegraph.dealWidthBottomFrozen(bottomFrozenRowCount);
   }
 
@@ -1594,6 +1752,7 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
    * @returns
    */
   _setRowHeight(row: number, height: number, clearCache?: boolean): void {
+    this.invalidateCellTextHighlightGeometry();
     // this.rowHeightsMap.put(row, Math.round(height));
     this.rowHeightsMap.put(row, this.options.customConfig?._disableColumnAndRowSizeRound ? height : Math.round(height));
     // 清楚影响缓存
@@ -1874,6 +2033,7 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
    * @returns
    */
   _setColWidth(col: number, width: string | number, clearCache?: boolean, skipCheckFrozen?: boolean): void {
+    this.invalidateCellTextHighlightGeometry();
     this.colWidthsMap.put(
       col,
       // typeof width === 'number' ? (this.options.customConfig?._disableColumnAndRowSizeRound ? width : Math.round(width)) : width
@@ -2708,6 +2868,9 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
     // for memory leak of VRender Event
     this.scenegraph?.component?.vScrollBar?.release();
     this.scenegraph?.component?.hScrollBar?.release();
+    // 冻结区滚动条同样注册了 document 监听，隐藏状态也必须显式释放。
+    this.scenegraph?.component?.frozenHScrollBar?.release();
+    this.scenegraph?.component?.rightFrozenHScrollBar?.release();
     this.animationManager.clear();
     this.animationManager.ticker.release();
     if (this.scenegraph?.stageOwned) {
@@ -2731,6 +2894,7 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
 
     super.release?.();
     this.pluginManager.release();
+    this.cellTextHighlightProviders.clear();
     internalProps.handler?.release?.();
     // internalProps.scrollable?.release?.();
     this.eventManager.release();
@@ -2785,6 +2949,7 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
     }
   ) {
     this.fireListeners(TABLE_EVENT_TYPE.BEFORE_UPDATE_OPTION, { options, container: this.container });
+    this.invalidateCellTextHighlights();
     this.editorManager?.cancelEdit();
     (this.options as BaseTable['options']) = options;
     this._hasAutoImageColumn = undefined;
@@ -3744,13 +3909,15 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
    * Set the data source from given
    */
   set dataSource(dataSource: CachedDataSource | DataSource) {
-    // 清空单元格内容
-    this.scenegraph.clearCells();
-    _setDataSource(this, dataSource);
-    this.refreshRowColCount();
-    // 生成单元格场景树
-    this.scenegraph.createSceneGraph();
-    this.render();
+    this.withCellTextHighlightMutation(() => {
+      // 清空单元格内容
+      this.scenegraph.clearCells();
+      _setDataSource(this, dataSource);
+      this.refreshRowColCount();
+      // 生成单元格场景树
+      this.scenegraph.createSceneGraph();
+      this.render();
+    });
   }
   /**
    * Get the autoWrapText.
