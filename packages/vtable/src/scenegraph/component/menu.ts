@@ -1,3 +1,4 @@
+import type { IAABBBounds } from '@visactor/vutils';
 import type { FederatedEvent, IGroup } from '@src/vrender';
 import { createRect, Text } from '@src/vrender';
 import { TABLE_EVENT_TYPE } from '../../core/TABLE_EVENT_TYPE';
@@ -363,7 +364,7 @@ export class MenuHandler {
     };
   }
 
-  get bounds() {
+  get bounds(): IAABBBounds {
     return this._menuInstance.globalAABBBounds;
   }
 }
