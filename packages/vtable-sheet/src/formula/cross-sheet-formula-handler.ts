@@ -8,6 +8,7 @@ import type { FormulaEngine } from './formula-engine';
 import { CrossSheetFormulaManager } from './cross-sheet-formula-manager';
 import { CrossSheetDataSynchronizer } from './cross-sheet-data-synchronizer';
 import { CrossSheetFormulaValidator, type ValidationResult } from './cross-sheet-formula-validator';
+import { columnStringToIndex } from '../sheet-helper';
 
 export interface CrossSheetFormulaOptions {
   enableCaching: boolean;
@@ -306,10 +307,7 @@ export class CrossSheetFormulaHandler {
     const colLetters = match[1];
     const rowNumber = parseInt(match[2], 10);
 
-    let col = 0;
-    for (let i = 0; i < colLetters.length; i++) {
-      col = col * 26 + (colLetters.charCodeAt(i) - 65);
-    }
+    const col = columnStringToIndex(colLetters);
 
     return { row: rowNumber - 1, col };
   }
