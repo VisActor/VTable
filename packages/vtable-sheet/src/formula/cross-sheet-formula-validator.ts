@@ -6,6 +6,7 @@
 import type { FormulaCell } from '../ts-types/formula';
 import type { FormulaEngine } from './formula-engine';
 import type { CrossSheetFormulaManager } from './cross-sheet-formula-manager';
+import { columnStringToIndex } from '../sheet-helper';
 
 export interface ValidationError {
   type: 'INVALID_SHEET' | 'INVALID_CELL' | 'CIRCULAR_REFERENCE' | 'MISSING_REFERENCE';
@@ -469,10 +470,7 @@ export class CrossSheetFormulaValidator {
     const colLetters = match[1];
     const rowNumber = parseInt(match[2], 10);
 
-    let col = 0;
-    for (let i = 0; i < colLetters.length; i++) {
-      col = col * 26 + (colLetters.charCodeAt(i) - 65);
-    }
+    const col = columnStringToIndex(colLetters);
 
     return { row: rowNumber - 1, col };
   }
