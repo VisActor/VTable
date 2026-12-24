@@ -2506,29 +2506,21 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
   }
   /** 获取表格body部分的显示单元格范围 */
   getBodyVisibleCellRange() {
-    const { scrollTop, scrollLeft } = this;
+    const rowRange = this.getBodyVisibleRowRange();
+    if (!rowRange) {
+      return null;
+    }
+    const { rowStart, rowEnd } = rowRange;
+    const { scrollLeft } = this;
     const frozenColsContentWidth = this.getFrozenColsContentWidth();
     const frozenColsOffset = this.getFrozenColsOffset();
-    const bottomFrozenRowsHeight = this.getBottomFrozenRowsHeight();
     const rightFrozenColsWidth = this.getRightFrozenColsWidth();
-    const frozenHeaderHeight =
-      this.frozenRowCount > this.columnHeaderLevelCount ? this.getRowsHeight(0, this.columnHeaderLevelCount - 1) : 0;
-    // 计算非冻结
-    const rowStart = Math.max(this.getTargetRowAt(scrollTop + 1)?.row ?? -1, this.frozenRowCount);
     const { col: colStart } = this.getColAt(scrollLeft + frozenColsContentWidth + 1);
-    const rowEnd =
-      this.getAllRowsHeight() > this.tableNoFrameHeight
-        ? Math.max(
-            this.getTargetRowAt(scrollTop + this.tableNoFrameHeight - 1 - bottomFrozenRowsHeight - frozenHeaderHeight)
-              ?.row ?? -1,
-            rowStart
-          )
-        : this.rowCount - 1;
     const colEnd =
       this.getAllColsWidth() > this.tableNoFrameWidth
         ? this.getColAt(scrollLeft + frozenColsOffset + this.tableNoFrameWidth - 1 - rightFrozenColsWidth).col
         : this.colCount - 1;
-    if (colEnd < 0 || rowEnd < 0) {
+    if (colEnd < 0) {
       return null;
     }
     return { rowStart, colStart, rowEnd, colEnd };
@@ -2541,19 +2533,14 @@ export abstract class BaseTable extends EventTarget implements BaseTableAPI {
    */
   getBodyVisibleRowRange(start_deltaY: number = 0, end_deltaY: number = 0) {
     const { scrollTop } = this;
-    const bottomFrozenRowsHeight = this.getBottomFrozenRowsHeight();
-    const frozenHeaderHeight =
-      this.frozenRowCount > this.columnHeaderLevelCount ? this.getRowsHeight(0, this.columnHeaderLevelCount - 1) : 0;
-    // 计算非冻结
+    const totalHeight = this.getAllRowsHeight();
     const rowStart = Math.max(this.getTargetRowAt(scrollTop + 1 + start_deltaY)?.row ?? -1, this.frozenRowCount);
+    // getTargetRowAt 使用从表格顶部起算的绝对坐标，表头已计入行高，只需扣除底部冻结区。
+    const bodyBottom =
+      Math.min(scrollTop + this.tableNoFrameHeight + end_deltaY, totalHeight) - this.getBottomFrozenRowsHeight();
     const rowEnd =
-      this.getAllRowsHeight() > this.tableNoFrameHeight
-        ? Math.max(
-            this.getTargetRowAt(
-              scrollTop + this.tableNoFrameHeight - 1 - bottomFrozenRowsHeight - frozenHeaderHeight + end_deltaY
-            )?.row ?? -1,
-            rowStart
-          )
+      totalHeight > this.tableNoFrameHeight
+        ? Math.max(this.getTargetRowAt(bodyBottom - 1)?.row ?? -1, rowStart)
         : this.rowCount - 1;
     if (rowEnd < 0) {
       return null;
