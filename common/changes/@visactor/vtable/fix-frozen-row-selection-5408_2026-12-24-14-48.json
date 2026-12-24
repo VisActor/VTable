@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "fix: keep selection borders visible near the bottom of tables with tall headers and frozen rows",
+      "type": "none",
+      "packageName": "@visactor/vtable"
+    }
+  ],
+  "packageName": "@visactor/vtable",
+  "email": "245855989+hushu1232@users.noreply.github.com"
+}

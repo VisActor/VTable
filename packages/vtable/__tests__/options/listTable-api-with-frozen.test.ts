@@ -133,14 +133,54 @@ describe('listTable init test', () => {
     const frozenTable = new ListTable(optionWithFrozenRows);
     frozenTable.scrollTop = 400;
 
-    expect(frozenTable.getBodyVisibleRowRange()).toEqual({
-      rowStart: 10,
-      rowEnd: 28
+    try {
+      // The last row is partially visible and can still be hit near the bottom edge.
+      expect(frozenTable.getCellAtRelativePosition(500, 790).row).toBe(29);
+      expect(frozenTable.getBodyVisibleRowRange()).toEqual({ rowStart: 10, rowEnd: 29 });
+      expect(frozenTable.getBodyVisibleCellRange()).toMatchObject({ rowStart: 10, rowEnd: 29 });
+    } finally {
+      frozenTable.release();
+    }
+  });
+
+  test.each([
+    [1, 0],
+    [0, 1],
+    [2, 1]
+  ])('keeps the last visible cell selected in column %i with %i bottom frozen rows', (col, bottomFrozenRowCount) => {
+    const container = createDiv();
+    container.style.width = '610px';
+    container.style.height = '602px';
+    const table = new ListTable(container, {
+      columns: ['left', 'body', 'right'].map(field => ({ field, title: field, width: 180 })),
+      records: Array.from({ length: 100 }, (_, i) => ({ left: i, body: i, right: i })),
+      defaultHeaderRowHeight: 200,
+      defaultRowHeight: 40,
+      frozenRowCount: 3,
+      frozenColCount: 1,
+      rightFrozenColCount: 1,
+      bottomFrozenRowCount
     });
-    expect(frozenTable.getBodyVisibleCellRange()).toMatchObject({
-      rowStart: 10,
-      rowEnd: 28
-    });
+    try {
+      table.scrollTop = 400;
+      const y = table.tableNoFrameHeight - table.getBottomFrozenRowsHeight() - 20;
+      const { row } = table.getCellAtRelativePosition(col * 180 + 90, y);
+      let borderHeight: number;
+      table.on(ListTable.EVENT_TYPE.AFTER_UPDATE_SELECT_BORDER_HEIGHT, event => {
+        borderHeight = event.currentHeight;
+      });
+      table.selectCell(col, row);
+
+      expect(borderHeight).toBe(40);
+      expect(table.getBodyVisibleRowRange().rowEnd).toBe(row);
+      expect(table.getBodyVisibleCellRange().rowEnd).toBe(row);
+      expect(table.getBodyVisibleRowRange(0, -40).rowEnd).toBe(row - 1);
+
+      table.scrollTop = table.getAllRowsHeight();
+      expect(table.getBodyVisibleRowRange(0, 5).rowEnd).toBe(table.rowCount - 1 - bottomFrozenRowCount);
+    } finally {
+      table.release();
+    }
   });
 
   test('listTable bottom frozen rows should stay connected after short body content', () => {
