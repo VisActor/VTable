@@ -1082,4 +1082,107 @@ describe('PivotTable totals without explicit subTotalsDimensions (issue #5349)',
       }
     }
   });
+
+  test('keeps supplied subtotals out of detail grand totals when subtotals are hidden', () => {
+    const rowRecords = [
+      { group: 'A', item: 'a', amount: 1 },
+      { group: 'A', amount: 999 }
+    ];
+
+    const hiddenRowSubTotalTable = createPivotTable({
+      rows: ['group', 'item'],
+      columns: [],
+      indicators: ['amount'],
+      indicatorsAsCol: true,
+      enableDataAnalysis: true,
+      records: rowRecords.map(item => ({ ...item })),
+      dataConfig: {
+        totals: {
+          row: {
+            showGrandTotals: true,
+            showSubTotals: false,
+            showSubTotalsOnTreeNode: false,
+            subTotalsDimensions: ['group'],
+            grandTotalLabel: 'Total',
+            subTotalLabel: 'SubTotal'
+          }
+        }
+      }
+    });
+
+    try {
+      expect(hiddenRowSubTotalTable.dataset.rowKeys).toEqual([['A', 'a']]);
+      const groupNode = hiddenRowSubTotalTable.dataset.rowHeaderTree.find(node => node.value === 'A');
+      expect(groupNode.children.map(child => child.value)).toEqual(['a']);
+      expect(hiddenRowSubTotalTable.dataset.getAggregator(['Total'], [], 'amount').value()).toBe(1);
+      expect(hiddenRowSubTotalTable.dataset.getAggregator(['A', 'a'], [], 'amount').value()).toBe(1);
+    } finally {
+      hiddenRowSubTotalTable.release();
+    }
+
+    const colRecords = [
+      { region: 'East', group: 'A', item: 'a', amount: 1 },
+      { region: 'East', group: 'A', amount: 999 }
+    ];
+
+    const hiddenColSubTotalTable = createPivotTable({
+      rows: ['region'],
+      columns: ['group', 'item'],
+      indicators: ['amount'],
+      indicatorsAsCol: true,
+      enableDataAnalysis: true,
+      records: colRecords.map(item => ({ ...item })),
+      dataConfig: {
+        totals: {
+          column: {
+            showGrandTotals: true,
+            showSubTotals: false,
+            showSubTotalsOnTreeNode: false,
+            subTotalsDimensions: ['group'],
+            grandTotalLabel: 'Total',
+            subTotalLabel: 'SubTotal'
+          }
+        }
+      }
+    });
+
+    try {
+      expect(hiddenColSubTotalTable.dataset.colKeys).toEqual([['A', 'a']]);
+      const groupNode = hiddenColSubTotalTable.dataset.colHeaderTree.find(node => node.value === 'A');
+      expect(groupNode.children.map(child => child.value)).toEqual(['a']);
+      expect(hiddenColSubTotalTable.dataset.getAggregator(['East'], ['Total'], 'amount').value()).toBe(1);
+      expect(hiddenColSubTotalTable.dataset.getAggregator(['East'], ['A', 'a'], 'amount').value()).toBe(1);
+    } finally {
+      hiddenColSubTotalTable.release();
+    }
+
+    // When subTotalsDimensions is omitted while showSubTotals and showSubTotalsOnTreeNode are false,
+    // ingestion set remains empty (partial record is not classified as a supplied subtotal).
+    const omittedHiddenTable = createPivotTable({
+      rows: ['group', 'item'],
+      columns: [],
+      indicators: ['amount'],
+      indicatorsAsCol: true,
+      enableDataAnalysis: true,
+      records: rowRecords.map(item => ({ ...item })),
+      dataConfig: {
+        totals: {
+          row: {
+            showGrandTotals: true,
+            showSubTotals: false,
+            showSubTotalsOnTreeNode: false,
+            grandTotalLabel: 'Total',
+            subTotalLabel: 'SubTotal'
+          }
+        }
+      }
+    });
+
+    try {
+      expect(omittedHiddenTable.dataset.rowKeys).toEqual([['A', 'a'], ['A']]);
+      expect(omittedHiddenTable.dataset.getAggregator(['Total'], [], 'amount').value()).toBe(1000);
+    } finally {
+      omittedHiddenTable.release();
+    }
+  });
 });

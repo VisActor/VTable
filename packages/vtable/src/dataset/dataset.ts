@@ -124,6 +124,8 @@ export class Dataset {
   private colSubTotalsDimensionsForCompute: string[] = [];
   private rowSubTotalsDimensionSetForCompute: Set<string> = new Set();
   private colSubTotalsDimensionSetForCompute: Set<string> = new Set();
+  private rowSubTotalsDimensionSetForRecord: Set<string> = new Set();
+  private colSubTotalsDimensionSetForRecord: Set<string> = new Set();
   private colGrandTotalLabel: string;
   private colSubTotalLabel: string;
   private rowGrandTotalLabel: string;
@@ -787,7 +789,7 @@ export class Dataset {
               break;
             } else if (
               l > 0 &&
-              this.rowSubTotalsDimensionSetForCompute.has(this.rows[l - 1]) &&
+              this.rowSubTotalsDimensionSetForRecord.has(this.rows[l - 1]) &&
               !this.hasSubsequentDimensionInRecord(this.rows, l, record)
             ) {
               if (this.rowHierarchyType !== 'tree') {
@@ -867,7 +869,7 @@ export class Dataset {
               break;
             } else if (
               n > 0 &&
-              this.colSubTotalsDimensionSetForCompute.has(this.columns[n - 1]) &&
+              this.colSubTotalsDimensionSetForRecord.has(this.columns[n - 1]) &&
               !this.hasSubsequentDimensionInRecord(this.columns, n, record)
             ) {
               // if (this.columnHierarchyType === 'grid') {
@@ -1736,6 +1738,27 @@ export class Dataset {
     return [];
   }
 
+  private resolveSubTotalsDimensionsForRecord(
+    totalConfig: Totals['row'] | Totals['column'],
+    realDimensions: string[],
+    computeDimensions: string[]
+  ): Set<string> {
+    const result = new Set(computeDimensions);
+    if (!totalConfig || realDimensions.length <= 1) {
+      return result;
+    }
+    const configuredDimensions = totalConfig.subTotalsDimensions;
+    if (Array.isArray(configuredDimensions) && configuredDimensions.length > 0) {
+      const validDimensionSet = new Set(realDimensions.slice(0, -1));
+      for (let i = 0, len = configuredDimensions.length; i < len; i++) {
+        if (validDimensionSet.has(configuredDimensions[i])) {
+          result.add(configuredDimensions[i]);
+        }
+      }
+    }
+    return result;
+  }
+
   private updateSubTotalsDimensionCache() {
     this.realRows = this.getRealDimensions(this.rows);
     this.realColumns = this.getRealDimensions(this.columns);
@@ -1753,6 +1776,16 @@ export class Dataset {
     );
     this.rowSubTotalsDimensionSetForCompute = new Set(this.rowSubTotalsDimensionsForCompute);
     this.colSubTotalsDimensionSetForCompute = new Set(this.colSubTotalsDimensionsForCompute);
+    this.rowSubTotalsDimensionSetForRecord = this.resolveSubTotalsDimensionsForRecord(
+      this.totals?.row,
+      this.realRows,
+      this.rowSubTotalsDimensionsForCompute
+    );
+    this.colSubTotalsDimensionSetForRecord = this.resolveSubTotalsDimensionsForRecord(
+      this.totals?.column,
+      this.realColumns,
+      this.colSubTotalsDimensionsForCompute
+    );
 
     this.rowsIsTotal = new Array(this.rows?.length ?? 0).fill(false);
     this.colsIsTotal = new Array(this.columns?.length ?? 0).fill(false);
