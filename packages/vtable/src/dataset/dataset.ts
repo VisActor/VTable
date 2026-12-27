@@ -787,7 +787,7 @@ export class Dataset {
               break;
             } else if (
               l > 0 &&
-              this.rowSubTotalsDimensionSet.has(this.rows[l - 1]) &&
+              this.rowSubTotalsDimensionSetForCompute.has(this.rows[l - 1]) &&
               !this.hasSubsequentDimensionInRecord(this.rows, l, record)
             ) {
               if (this.rowHierarchyType !== 'tree') {
@@ -867,7 +867,7 @@ export class Dataset {
               break;
             } else if (
               n > 0 &&
-              this.colSubTotalsDimensionSet.has(this.columns[n - 1]) &&
+              this.colSubTotalsDimensionSetForCompute.has(this.columns[n - 1]) &&
               !this.hasSubsequentDimensionInRecord(this.columns, n, record)
             ) {
               // if (this.columnHierarchyType === 'grid') {

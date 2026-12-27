@@ -992,4 +992,94 @@ describe('PivotTable totals without explicit subTotalsDimensions (issue #5349)',
       customSubTotalTable.release();
     }
   });
+
+  test('preserves supplied row and column subtotals when only showSubTotalsOnTreeNode is enabled', () => {
+    const rowRecords = [
+      { group: 'A', item: 'a', amount: 1 },
+      { group: 'A', amount: 999 }
+    ];
+
+    for (const rowHierarchyType of ['grid-tree', 'tree', 'grid'] as const) {
+      for (const subTotalsDimensions of [['group'], undefined]) {
+        const table = createPivotTable({
+          rows: ['group', 'item'],
+          columns: [],
+          indicators: ['amount'],
+          indicatorsAsCol: true,
+          enableDataAnalysis: true,
+          rowHierarchyType,
+          rowExpandLevel: 1,
+          records: rowRecords.map(item => ({ ...item })),
+          dataConfig: {
+            totals: {
+              row: {
+                showGrandTotals: false,
+                showSubTotals: false,
+                showSubTotalsOnTreeNode: true,
+                ...(subTotalsDimensions ? { subTotalsDimensions } : {}),
+                grandTotalLabel: 'Total',
+                subTotalLabel: 'SubTotal'
+              }
+            }
+          }
+        });
+
+        try {
+          expect(table.dataset.rowKeys).toEqual([['A', 'a']]);
+          if (rowHierarchyType === 'grid') {
+            expect(table.dataset.getAggregator(['A', 'SubTotal'], [], 'amount').value()).toBe(999);
+          } else {
+            expect(table.dataset.getAggregator(['A'], [], 'amount').value()).toBe(999);
+          }
+          expect(table.dataset.getAggregator(['A', 'a'], [], 'amount').value()).toBe(1);
+        } finally {
+          table.release();
+        }
+      }
+    }
+
+    const colRecords = [
+      { region: 'East', group: 'A', item: 'a', amount: 1 },
+      { region: 'East', group: 'A', amount: 999 }
+    ];
+
+    for (const columnHierarchyType of ['grid-tree', 'grid'] as const) {
+      for (const subTotalsDimensions of [['group'], undefined]) {
+        const table = createPivotTable({
+          rows: ['region'],
+          columns: ['group', 'item'],
+          indicators: ['amount'],
+          indicatorsAsCol: true,
+          enableDataAnalysis: true,
+          columnHierarchyType,
+          columnExpandLevel: 1,
+          records: colRecords.map(item => ({ ...item })),
+          dataConfig: {
+            totals: {
+              column: {
+                showGrandTotals: false,
+                showSubTotals: false,
+                showSubTotalsOnTreeNode: true,
+                ...(subTotalsDimensions ? { subTotalsDimensions } : {}),
+                grandTotalLabel: 'Total',
+                subTotalLabel: 'SubTotal'
+              }
+            }
+          }
+        });
+
+        try {
+          expect(table.dataset.colKeys).toEqual([['A', 'a']]);
+          if (columnHierarchyType === 'grid') {
+            expect(table.dataset.getAggregator(['East'], ['A', 'SubTotal'], 'amount').value()).toBe(999);
+          } else {
+            expect(table.dataset.getAggregator(['East'], ['A'], 'amount').value()).toBe(999);
+          }
+          expect(table.dataset.getAggregator(['East'], ['A', 'a'], 'amount').value()).toBe(1);
+        } finally {
+          table.release();
+        }
+      }
+    }
+  });
 });
