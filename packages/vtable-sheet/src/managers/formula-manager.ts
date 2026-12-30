@@ -7,6 +7,7 @@ import { CellHighlightManager } from '../formula';
 import type * as VTable from '@visactor/vtable';
 import { CrossSheetFormulaHandler } from '../formula/cross-sheet-formula-handler';
 import type { CrossSheetFormulaOptions } from '../formula/cross-sheet-formula-handler';
+import { columnStringToIndex } from '../sheet-helper';
 
 /**
  * 标准FormulaEngine配置 (MIT兼容)
@@ -393,10 +394,7 @@ export class FormulaManager implements IFormulaManager {
       const rowNumber = parseInt(match[2], 10);
 
       // 转换列字母为索引 (A=0, B=1, ..., Z=25, AA=26, etc.)
-      let col = 0;
-      for (let i = 0; i < colLetters.length; i++) {
-        col = col * 26 + (colLetters.charCodeAt(i) - 65);
-      }
+      const col = columnStringToIndex(colLetters);
 
       return { sheet, row: rowNumber - 1, col };
     } catch {

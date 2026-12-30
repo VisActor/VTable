@@ -5,6 +5,7 @@
 
 import type { FormulaCell } from '../ts-types/formula';
 import type { FormulaEngine } from './formula-engine';
+import { columnStringToIndex } from '../sheet-helper';
 
 export interface CrossSheetReference {
   sourceSheet: string;
@@ -428,10 +429,7 @@ export class CrossSheetFormulaManager {
     const colLetters = match[1];
     const rowNumber = parseInt(match[2], 10);
 
-    let col = 0;
-    for (let i = 0; i < colLetters.length; i++) {
-      col = col * 26 + (colLetters.charCodeAt(i) - 65);
-    }
+    const col = columnStringToIndex(colLetters);
 
     return { row: rowNumber - 1, col };
   }

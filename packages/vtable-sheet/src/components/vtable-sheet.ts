@@ -26,7 +26,7 @@ import { TableEventRelay } from '../event/table-event-relay';
 import type { VTableSheetEventType } from '../ts-types/spreadsheet-events';
 import { SpreadSheetEventManager } from '../event/spreadsheet-event-manager';
 import { VTableSheetEventBus } from '../event/vtable-sheet-event-bus';
-import { pluginIsChanged } from '../sheet-helper';
+import { columnStringToIndex, pluginIsChanged } from '../sheet-helper';
 import type { ITableThemeDefine } from '@visactor/vtable/es/themes';
 import { tableThemeIsChanged } from '@visactor/vtable/es/themes';
 import { WorkbookHistoryManager } from '../managers/workbook-history-manager';
@@ -598,11 +598,7 @@ export default class VTableSheet {
     // 解析行索引 (1-based -> 0-based)
     const row = parseInt(rowStr, 10) - 1;
     // 解析列索引 (A -> 0, B -> 1, ..., Z -> 25, AA -> 26, etc.)
-    let col = 0;
-    for (let i = 0; i < colStr.length; i++) {
-      const charCode = colStr.toUpperCase().charCodeAt(i) - 65; // 65 is ASCII for 'A'
-      col = col * 26 + charCode;
-    }
+    const col = columnStringToIndex(colStr.toUpperCase());
     return { row, col };
   }
 
