@@ -112,6 +112,20 @@ export class Dataset {
   //缓存rows对应每个值是否为汇总字段
   private rowsIsTotal: boolean[] = [];
   private colsIsTotal: boolean[] = [];
+  private realRows: string[] = [];
+  private realColumns: string[] = [];
+  private activeRows: string[] = [];
+  private activeColumns: string[] = [];
+  private rowSubTotalsDimensions: string[] = [];
+  private colSubTotalsDimensions: string[] = [];
+  private rowSubTotalsDimensionSet: Set<string> = new Set();
+  private colSubTotalsDimensionSet: Set<string> = new Set();
+  private rowSubTotalsDimensionsForCompute: string[] = [];
+  private colSubTotalsDimensionsForCompute: string[] = [];
+  private rowSubTotalsDimensionSetForCompute: Set<string> = new Set();
+  private colSubTotalsDimensionSetForCompute: Set<string> = new Set();
+  private rowSubTotalsDimensionSetForRecord: Set<string> = new Set();
+  private colSubTotalsDimensionSetForRecord: Set<string> = new Set();
   private colGrandTotalLabel: string;
   private colSubTotalLabel: string;
   private rowGrandTotalLabel: string;
@@ -226,23 +240,7 @@ export class Dataset {
     this.rowSubTotalLabel = this.totals?.row?.subTotalLabel ?? '小计';
     this.collectValuesBy = (this.dataConfig as IPivotChartDataConfig)?.collectValuesBy;
     this.needSplitPositiveAndNegative = needSplitPositiveAndNegative ?? false;
-    this.rowsIsTotal = new Array(this.rows?.length ?? 0).fill(false);
-    this.colsIsTotal = new Array(this.columns?.length ?? 0).fill(false);
-
-    if (this.totals?.row && this.totals.row.showSubTotals !== false && this.totals.row.subTotalsDimensions) {
-      for (let i = 0, len = this.totals?.row?.subTotalsDimensions?.length ?? 0; i < len; i++) {
-        const dimension = this.totals.row.subTotalsDimensions[i];
-        const dimensionIndex = this.rows.indexOf(dimension);
-        this.rowsIsTotal[dimensionIndex] = true;
-      }
-    }
-    if (this.totals?.column && this.totals.column.showSubTotals !== false && this.totals.column.subTotalsDimensions) {
-      for (let i = 0, len = this.totals?.column?.subTotalsDimensions?.length ?? 0; i < len; i++) {
-        const dimension = this.totals.column.subTotalsDimensions[i];
-        const dimensionIndex = this.columns.indexOf(dimension);
-        this.colsIsTotal[dimensionIndex] = true;
-      }
-    }
+    this.updateSubTotalsDimensionCache();
     // this.rowKeysPath = [];
     // this.rowKeysPath_FULL = [];
     // this.colKeysPath = [];
@@ -337,13 +335,14 @@ export class Dataset {
             this.rows
           );
         } else {
+          const activeRows = this.rows.filter((key, index) => {
+            return this.rowsHasValue[index];
+          });
           this.rowHeaderTree = this.ArrToTree(
             this.rowKeys,
-            this.rows.filter((key, index) => {
-              return this.rowsHasValue[index];
-            }),
+            activeRows,
             this.indicatorsAsCol ? undefined : this.indicators,
-            this.rowsIsTotal,
+            this.getActiveSubTotalFlags(activeRows, this.rowSubTotalsDimensionSet),
             this.totals?.row?.showGrandTotals || (this.indicatorsAsCol && this.rows.length === 0),
             this.rowGrandTotalLabel,
             this.rowSubTotalLabel,
@@ -374,13 +373,14 @@ export class Dataset {
         //     this.colGrandTotalLabel
         //   );
         // } else {
+        const activeColumns = this.columns.filter((key, index) => {
+          return this.columnsHasValue[index];
+        });
         this.colHeaderTree = this.ArrToTree(
           this.colKeys,
-          this.columns.filter((key, index) => {
-            return this.columnsHasValue[index];
-          }),
+          activeColumns,
           this.indicatorsAsCol ? this.indicators : undefined,
-          this.colsIsTotal,
+          this.getActiveSubTotalFlags(activeColumns, this.colSubTotalsDimensionSet),
           this.totals?.column?.showGrandTotals || (!this.indicatorsAsCol && this.columns.length === 0), // || this.rows.length === 0,//todo  这里原有逻辑暂时注释掉
           this.colGrandTotalLabel,
           this.colSubTotalLabel,
@@ -598,6 +598,7 @@ export class Dataset {
         }
       }
     }
+    this.updateActiveDimensions();
     this.rowFlatKeys = {};
     this.colFlatKeys = {};
   }
@@ -787,9 +788,9 @@ export class Dataset {
               isToTalRecord = true;
               break;
             } else if (
-              // this.dataConfig?.totals?.row?.showSubTotals &&
-              this.dataConfig?.totals?.row?.subTotalsDimensions &&
-              this.dataConfig?.totals?.row?.subTotalsDimensions.indexOf(this.rows[l - 1]) >= 0
+              l > 0 &&
+              this.rowSubTotalsDimensionSetForRecord.has(this.rows[l - 1]) &&
+              !this.hasSubsequentDimensionInRecord(this.rows, l, record)
             ) {
               if (this.rowHierarchyType !== 'tree') {
                 //如果是tree的话 不附加标签'小计'
@@ -867,9 +868,9 @@ export class Dataset {
               isToTalRecord = true;
               break;
             } else if (
-              // this.dataConfig?.totals?.column?.showSubTotals &&
-              this.dataConfig?.totals?.column?.subTotalsDimensions &&
-              this.dataConfig?.totals?.column?.subTotalsDimensions.indexOf(this.columns[n - 1]) >= 0
+              n > 0 &&
+              this.colSubTotalsDimensionSetForRecord.has(this.columns[n - 1]) &&
+              !this.hasSubsequentDimensionInRecord(this.columns, n, record)
             ) {
               // if (this.columnHierarchyType === 'grid') {
               colKey.push(this.colSubTotalLabel);
@@ -1152,13 +1153,14 @@ export class Dataset {
           this.rows
         );
       } else {
+        const activeRows = this.rows.filter((key, index) => {
+          return this.rowsHasValue[index];
+        });
         this.rowHeaderTree = this.ArrToTree(
           this.rowKeys,
-          this.rows.filter((key, index) => {
-            return this.rowsHasValue[index];
-          }),
+          activeRows,
           this.indicatorsAsCol ? undefined : this.indicators,
-          this.rowsIsTotal,
+          this.getActiveSubTotalFlags(activeRows, this.rowSubTotalsDimensionSet),
           this.totals?.row?.showGrandTotals || (this.indicatorsAsCol && this.rows.length === 0),
           this.rowGrandTotalLabel,
           this.rowSubTotalLabel,
@@ -1172,13 +1174,14 @@ export class Dataset {
     }
 
     if (!this.customColTree) {
+      const activeColumns = this.columns.filter((key, index) => {
+        return this.columnsHasValue[index];
+      });
       this.colHeaderTree = this.ArrToTree(
         this.colKeys,
-        this.columns.filter((key, index) => {
-          return this.columnsHasValue[index];
-        }),
+        activeColumns,
         this.indicatorsAsCol ? this.indicators : undefined,
-        this.colsIsTotal,
+        this.getActiveSubTotalFlags(activeColumns, this.colSubTotalsDimensionSet),
         this.totals?.column?.showGrandTotals || (!this.indicatorsAsCol && this.columns.length === 0), // || this.rows.length === 0,//todo  这里原有逻辑暂时注释掉
         this.colGrandTotalLabel,
         this.colSubTotalLabel,
@@ -1261,20 +1264,22 @@ export class Dataset {
     indicatorPosition?: { position: 'col' | 'row'; index?: number }
   ): IAggregator {
     const indicatorIndex = this.indicatorKeys.indexOf(indicator);
+    const rowDimensions = this.activeRows.length > 0 ? this.activeRows : this.realRows;
+    const colDimensions = this.activeColumns.length > 0 ? this.activeColumns : this.realColumns;
     //#region 获取行和列的维度key,考虑到tree模式被折叠的情况 rowKey colKey会小于rows和columns的长度
     let rowDimensionKey: string | undefined;
     if (indicatorPosition?.position === 'row') {
-      rowDimensionKey = rowKey.length >= 2 ? this.rows[rowKey.length - 2] : undefined;
+      rowDimensionKey = rowKey.length >= 2 ? rowDimensions[rowKey.length - 2] : undefined;
     } else {
       const rowIndex = rowKey.length - 1;
-      rowDimensionKey = rowIndex >= 0 && rowIndex < this.rows.length ? this.rows[rowIndex] : undefined;
+      rowDimensionKey = rowIndex >= 0 && rowIndex < rowDimensions.length ? rowDimensions[rowIndex] : undefined;
     }
     let colDimensionKey: string | undefined;
     if (indicatorPosition?.position === 'col') {
-      colDimensionKey = colKey.length >= 2 ? this.columns[colKey.length - 2] : undefined;
+      colDimensionKey = colKey.length >= 2 ? colDimensions[colKey.length - 2] : undefined;
     } else {
       const colIndex = colKey.length - 1;
-      colDimensionKey = colIndex >= 0 && colIndex < this.columns.length ? this.columns[colIndex] : undefined;
+      colDimensionKey = colIndex >= 0 && colIndex < colDimensions.length ? colDimensions[colIndex] : undefined;
     }
     //#endregion
     // let agg;
@@ -1291,14 +1296,12 @@ export class Dataset {
           }
         });
       }
-      if (rowKey.length < this.rows.length && this.rowHierarchyType === 'grid-tree') {
+      if (rowKey.length < rowDimensions.length && this.rowHierarchyType === 'grid-tree') {
         // 如果是平铺树结构 小计需要处理补充到rowKey中
         if (rowKey[0] === this.rowGrandTotalLabel || rowKey[0] === this.groupedGrandTotalKey) {
         } else if (
-          ((this.totals?.row?.subTotalsDimensions &&
-            this.totals?.row?.subTotalsDimensions?.length >= 1 &&
-            this.totals.row.subTotalsDimensions.find((dimension: string) => dimension === rowDimensionKey)) ||
-            this.totals?.row?.showSubTotalsOnTreeNode) &&
+          rowDimensionKey &&
+          this.rowSubTotalsDimensionSetForCompute.has(rowDimensionKey) &&
           rowKey[rowKey.length - 1] !== this.rowSubTotalLabel
         ) {
           rowKey.push(this.rowSubTotalLabel);
@@ -1319,13 +1322,11 @@ export class Dataset {
           }
         });
       }
-      if (colKey.length < this.columns.length && this.columnHierarchyType === 'grid-tree') {
+      if (colKey.length < colDimensions.length && this.columnHierarchyType === 'grid-tree') {
         if (colKey[0] === this.colGrandTotalLabel || colKey[0] === this.groupedGrandTotalKey) {
         } else if (
-          ((this.totals?.column?.subTotalsDimensions &&
-            this.totals?.column?.subTotalsDimensions?.length >= 1 &&
-            this.totals.column.subTotalsDimensions.find((dimension: string) => dimension === colDimensionKey)) ||
-            this.totals?.column?.showSubTotalsOnTreeNode) &&
+          colDimensionKey &&
+          this.colSubTotalsDimensionSetForCompute.has(colDimensionKey) &&
           colKey[colKey.length - 1] !== this.colSubTotalLabel
         ) {
           colKey.push(this.colSubTotalLabel);
@@ -1680,11 +1681,150 @@ export class Dataset {
     }
     return naturalSort;
   }
+  private getRealDimensions(dimensions: string[] | undefined): string[] {
+    if (!dimensions?.length) {
+      return [];
+    }
+    return dimensions.filter(dimension => dimension !== IndicatorDimensionKeyPlaceholder);
+  }
+
+  private getActiveSubTotalFlags(activeDimensions: string[], subTotalsSet: Set<string>): boolean[] {
+    return activeDimensions.map(
+      (dimension, index) => index < activeDimensions.length - 1 && subTotalsSet.has(dimension)
+    );
+  }
+
+  private hasSubsequentDimensionInRecord(dimensions: string[], startIndex: number, record: any): boolean {
+    for (let i = startIndex, len = dimensions.length; i < len; i++) {
+      const dimension = dimensions[i];
+      if (dimension !== IndicatorDimensionKeyPlaceholder && dimension in record) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveSubTotalsDimensions(
+    totalConfig: Totals['row'] | Totals['column'],
+    realDimensions: string[],
+    includeTreeNodeSubTotals: boolean = false
+  ): string[] {
+    if (!totalConfig || realDimensions.length <= 1) {
+      return [];
+    }
+    const configuredDimensions = totalConfig.subTotalsDimensions;
+    const defaultDimensions = realDimensions.slice(0, -1);
+    const validDimensionSet = new Set(defaultDimensions);
+    if (totalConfig.showSubTotals !== false) {
+      if (Array.isArray(configuredDimensions)) {
+        if (configuredDimensions.length > 0) {
+          return Array.from(new Set(configuredDimensions.filter(dimension => validDimensionSet.has(dimension))));
+        }
+        if (includeTreeNodeSubTotals && totalConfig.showSubTotalsOnTreeNode) {
+          return defaultDimensions;
+        }
+        return [];
+      }
+      if (totalConfig.showSubTotals === true) {
+        return defaultDimensions;
+      }
+    }
+    if (includeTreeNodeSubTotals && totalConfig.showSubTotalsOnTreeNode) {
+      if (Array.isArray(configuredDimensions) && configuredDimensions.length > 0) {
+        return Array.from(new Set(configuredDimensions.filter(dimension => validDimensionSet.has(dimension))));
+      }
+      return defaultDimensions;
+    }
+    return [];
+  }
+
+  private resolveSubTotalsDimensionsForRecord(
+    totalConfig: Totals['row'] | Totals['column'],
+    realDimensions: string[],
+    computeDimensions: string[]
+  ): Set<string> {
+    const result = new Set(computeDimensions);
+    if (!totalConfig || realDimensions.length <= 1) {
+      return result;
+    }
+    const configuredDimensions = totalConfig.subTotalsDimensions;
+    if (Array.isArray(configuredDimensions) && configuredDimensions.length > 0) {
+      const validDimensionSet = new Set(realDimensions.slice(0, -1));
+      for (let i = 0, len = configuredDimensions.length; i < len; i++) {
+        if (validDimensionSet.has(configuredDimensions[i])) {
+          result.add(configuredDimensions[i]);
+        }
+      }
+    }
+    return result;
+  }
+
+  private updateSubTotalsDimensionCache() {
+    this.realRows = this.getRealDimensions(this.rows);
+    this.realColumns = this.getRealDimensions(this.columns);
+    this.activeRows = this.realRows;
+    this.activeColumns = this.realColumns;
+    this.rowSubTotalsDimensions = this.resolveSubTotalsDimensions(this.totals?.row, this.realRows, false);
+    this.colSubTotalsDimensions = this.resolveSubTotalsDimensions(this.totals?.column, this.realColumns, false);
+    this.rowSubTotalsDimensionSet = new Set(this.rowSubTotalsDimensions);
+    this.colSubTotalsDimensionSet = new Set(this.colSubTotalsDimensions);
+    this.rowSubTotalsDimensionsForCompute = this.resolveSubTotalsDimensions(this.totals?.row, this.realRows, true);
+    this.colSubTotalsDimensionsForCompute = this.resolveSubTotalsDimensions(
+      this.totals?.column,
+      this.realColumns,
+      true
+    );
+    this.rowSubTotalsDimensionSetForCompute = new Set(this.rowSubTotalsDimensionsForCompute);
+    this.colSubTotalsDimensionSetForCompute = new Set(this.colSubTotalsDimensionsForCompute);
+    this.rowSubTotalsDimensionSetForRecord = this.resolveSubTotalsDimensionsForRecord(
+      this.totals?.row,
+      this.realRows,
+      this.rowSubTotalsDimensionsForCompute
+    );
+    this.colSubTotalsDimensionSetForRecord = this.resolveSubTotalsDimensionsForRecord(
+      this.totals?.column,
+      this.realColumns,
+      this.colSubTotalsDimensionsForCompute
+    );
+
+    this.rowsIsTotal = new Array(this.rows?.length ?? 0).fill(false);
+    this.colsIsTotal = new Array(this.columns?.length ?? 0).fill(false);
+    for (let i = 0, len = this.rowSubTotalsDimensions.length; i < len; i++) {
+      const dimensionIndex = this.rows.indexOf(this.rowSubTotalsDimensions[i]);
+      if (dimensionIndex >= 0) {
+        this.rowsIsTotal[dimensionIndex] = true;
+      }
+    }
+    for (let i = 0, len = this.colSubTotalsDimensions.length; i < len; i++) {
+      const dimensionIndex = this.columns.indexOf(this.colSubTotalsDimensions[i]);
+      if (dimensionIndex >= 0) {
+        this.colsIsTotal[dimensionIndex] = true;
+      }
+    }
+  }
+
+  private updateActiveDimensions() {
+    this.activeRows = this.customRowTree
+      ? this.realRows
+      : this.rows.filter(
+          (dimension, index) => dimension !== IndicatorDimensionKeyPlaceholder && this.rowsHasValue[index]
+        );
+    this.activeColumns = this.customColTree
+      ? this.realColumns
+      : this.columns.filter(
+          (dimension, index) => dimension !== IndicatorDimensionKeyPlaceholder && this.columnsHasValue[index]
+        );
+  }
+
   /**
    * 汇总小计
    */
   totalStatistics() {
     const that = this;
+    const colSubTotalDimensions = this.colSubTotalsDimensionsForCompute;
+    const rowSubTotalDimensions = this.rowSubTotalsDimensionsForCompute;
+    const activeColumns = this.activeColumns.length > 0 ? this.activeColumns : this.realColumns;
+    const activeRows = this.activeRows.length > 0 ? this.activeRows : this.realRows;
     /**
      * 计算每一行的所有列的汇总值
      * @param flatRowKey
@@ -1700,23 +1840,11 @@ export class Dataset {
         return;
       }
       const colKey = flatColKey.split(this.stringJoinChar);
-      if (
-        (that.totals?.column?.subTotalsDimensions &&
-          that.totals?.column?.subTotalsDimensions?.length > 0 &&
-          (that.totals?.column?.showSubTotals !== false || that.totals?.column?.showSubTotalsOnTreeNode)) ||
-        (that.totals?.column?.showSubTotalsOnTreeNode && that.columns.length > 0)
-      ) {
-        // 确定要处理的列维度
-        let colSubTotalDimensions = that.totals?.column?.subTotalsDimensions || [];
-        if (that.totals?.column?.showSubTotalsOnTreeNode && colSubTotalDimensions.length === 0) {
-          // 如果设置了showSubTotalsOnTreeNode但没有配置subTotalsDimensions，则使用所有列维度
-          colSubTotalDimensions = that.columns.map(col => col);
-        }
-
+      if (colSubTotalDimensions.length > 0) {
         for (let i = 0, len = colSubTotalDimensions.length; i < len; i++) {
           const dimension = colSubTotalDimensions[i];
-          const dimensionIndex = that.columns.indexOf(dimension);
-          if (dimensionIndex >= 0) {
+          const dimensionIndex = activeColumns.indexOf(dimension);
+          if (dimensionIndex >= 0 && dimensionIndex < activeColumns.length - 1) {
             const colTotalKey = colKey.slice(0, dimensionIndex + 1);
             // if (this.columnHierarchyType === 'grid') {
             colTotalKey.push(that.colSubTotalLabel);
@@ -1868,12 +1996,10 @@ export class Dataset {
     };
 
     if (
-      (that?.totals?.column?.subTotalsDimensions && that?.totals?.column?.subTotalsDimensions?.length >= 1) ||
-      (that?.totals?.row?.subTotalsDimensions && that?.totals?.row?.subTotalsDimensions?.length >= 1) ||
+      colSubTotalDimensions.length > 0 ||
+      rowSubTotalDimensions.length > 0 ||
       that?.totals?.column?.showGrandTotals ||
-      that?.totals?.row?.showGrandTotals ||
-      that?.totals?.row?.showSubTotalsOnTreeNode ||
-      that?.totals?.column?.showSubTotalsOnTreeNode
+      that?.totals?.row?.showGrandTotals
       // ||
       // that.rows.length === 0 || //todo  这里原有逻辑暂时注释掉
       // that.columns.length === 0
@@ -1883,23 +2009,11 @@ export class Dataset {
       Object.keys(that.tree).forEach(flatRowKey => {
         const rowKey = flatRowKey.split(this.stringJoinChar);
         Object.keys(that.tree[flatRowKey]).forEach(flatColKey => {
-          if (
-            (that.totals?.row?.subTotalsDimensions &&
-              that.totals?.row?.subTotalsDimensions?.length > 0 &&
-              (that.totals?.row?.showSubTotals !== false || that.totals?.row?.showSubTotalsOnTreeNode)) ||
-            (that.totals?.row?.showSubTotalsOnTreeNode && that.rows.length > 0)
-          ) {
-            // 确定要处理的行维度
-            let rowSubTotalDimensions = that.totals?.row?.subTotalsDimensions || [];
-            if (that.totals?.row?.showSubTotalsOnTreeNode && rowSubTotalDimensions.length === 0) {
-              // 如果设置了showSubTotalsOnTreeNode但没有配置subTotalsDimensions，则使用所有行维度
-              rowSubTotalDimensions = that.rows.map(row => row);
-            }
-
+          if (rowSubTotalDimensions.length > 0) {
             for (let i = 0, len = rowSubTotalDimensions.length; i < len; i++) {
               const dimension = rowSubTotalDimensions[i];
-              const dimensionIndex = that.rows.indexOf(dimension);
-              if (dimensionIndex >= 0 && dimensionIndex < that.rows.length - 1) {
+              const dimensionIndex = activeRows.indexOf(dimension);
+              if (dimensionIndex >= 0 && dimensionIndex < activeRows.length - 1) {
                 const rowTotalKey = rowKey.slice(0, dimensionIndex + 1);
                 if (this.rowHierarchyType !== 'tree') {
                   // 如果是tree的情况则不追加小计单元格值
@@ -2561,20 +2675,22 @@ export class Dataset {
     indicatorPosition?: { position: 'col' | 'row'; index?: number }
   ) {
     const indicatorIndex = this.indicatorKeys.indexOf(indicator);
+    const rowDimensions = this.activeRows.length > 0 ? this.activeRows : this.realRows;
+    const colDimensions = this.activeColumns.length > 0 ? this.activeColumns : this.realColumns;
     //#region 获取行和列的维度key,考虑到tree模式被折叠的情况 rowKey colKey会小于rows和columns的长度
     let rowDimensionKey: string | undefined;
     if (indicatorPosition?.position === 'row') {
-      rowDimensionKey = rowKey.length >= 2 ? this.rows[rowKey.length - 2] : undefined;
+      rowDimensionKey = rowKey.length >= 2 ? rowDimensions[rowKey.length - 2] : undefined;
     } else {
       const rowIndex = rowKey.length - 1;
-      rowDimensionKey = rowIndex >= 0 && rowIndex < this.rows.length ? this.rows[rowIndex] : undefined;
+      rowDimensionKey = rowIndex >= 0 && rowIndex < rowDimensions.length ? rowDimensions[rowIndex] : undefined;
     }
     let colDimensionKey: string | undefined;
     if (indicatorPosition?.position === 'col') {
-      colDimensionKey = colKey.length >= 2 ? this.columns[colKey.length - 2] : undefined;
+      colDimensionKey = colKey.length >= 2 ? colDimensions[colKey.length - 2] : undefined;
     } else {
       const colIndex = colKey.length - 1;
-      colDimensionKey = colIndex >= 0 && colIndex < this.columns.length ? this.columns[colIndex] : undefined;
+      colDimensionKey = colIndex >= 0 && colIndex < colDimensions.length ? colDimensions[colIndex] : undefined;
     }
     //#endregion
     let flatRowKey;
@@ -2590,14 +2706,12 @@ export class Dataset {
           }
         });
       }
-      if (rowKey.length < this.rows.length && this.rowHierarchyType === 'grid-tree') {
+      if (rowKey.length < rowDimensions.length && this.rowHierarchyType === 'grid-tree') {
         // 如果是平铺树结构 小计需要处理补充到rowKey中
         if (rowKey[0] === this.rowGrandTotalLabel || rowKey[0] === this.groupedGrandTotalKey) {
         } else if (
-          ((this.totals?.row?.subTotalsDimensions &&
-            this.totals?.row?.subTotalsDimensions?.length >= 1 &&
-            this.totals.row.subTotalsDimensions.find((dimension: string) => dimension === rowDimensionKey)) ||
-            this.totals?.row?.showSubTotalsOnTreeNode) &&
+          rowDimensionKey &&
+          this.rowSubTotalsDimensionSetForCompute.has(rowDimensionKey) &&
           rowKey[rowKey.length - 1] !== this.rowSubTotalLabel
         ) {
           rowKey.push(this.rowSubTotalLabel);
@@ -2618,13 +2732,11 @@ export class Dataset {
           }
         });
       }
-      if (colKey.length < this.columns.length && this.columnHierarchyType === 'grid-tree') {
+      if (colKey.length < colDimensions.length && this.columnHierarchyType === 'grid-tree') {
         if (colKey[0] === this.colGrandTotalLabel || colKey[0] === this.groupedGrandTotalKey) {
         } else if (
-          ((this.totals?.column?.subTotalsDimensions &&
-            this.totals?.column?.subTotalsDimensions?.length >= 1 &&
-            this.totals.column.subTotalsDimensions.find((dimension: string) => dimension === colDimensionKey)) ||
-            this.totals?.column?.showSubTotalsOnTreeNode) &&
+          colDimensionKey &&
+          this.colSubTotalsDimensionSetForCompute.has(colDimensionKey) &&
           colKey[colKey.length - 1] !== this.colSubTotalLabel
         ) {
           colKey.push(this.colSubTotalLabel);
@@ -2687,23 +2799,17 @@ export class Dataset {
     indicator: string,
     newCellAggregator?: IAggregator
   ) {
+    const rowSubTotalsDimensions = this.rowSubTotalsDimensionsForCompute;
+    const colSubTotalsDimensions = this.colSubTotalsDimensionsForCompute;
+    const activeRows = this.activeRows.length > 0 ? this.activeRows : this.realRows;
+    const activeColumns = this.activeColumns.length > 0 ? this.activeColumns : this.realColumns;
     //#region 前置条件检查
     // 如果没有配置总计，或者树为空，或者没有启用任何行/列的小计或总计，则直接返回
     if (
       !this.totals ||
       Object.keys(this.tree).length === 0 ||
-      (!(
-        this.totals.row?.showGrandTotals ||
-        (this.totals.row?.subTotalsDimensions &&
-          this.totals.row.subTotalsDimensions.length > 0 &&
-          this.totals.row.showSubTotals !== false)
-      ) &&
-        !(
-          this.totals.column?.showGrandTotals ||
-          (this.totals.column?.subTotalsDimensions &&
-            this.totals.column.subTotalsDimensions.length > 0 &&
-            this.totals.column.showSubTotals !== false)
-        ))
+      (!(this.totals.row?.showGrandTotals || rowSubTotalsDimensions.length > 0) &&
+        !(this.totals.column?.showGrandTotals || colSubTotalsDimensions.length > 0))
     ) {
       return;
     }
@@ -2747,12 +2853,12 @@ export class Dataset {
     const colAggregateKeys: string[] = [];
 
     // 找出受影响的行小计
-    if (this.totals?.row?.subTotalsDimensions && this.totals.row.showSubTotals !== false) {
-      for (let i = 0; i < this.totals.row.subTotalsDimensions.length; i++) {
-        const dimension = this.totals.row.subTotalsDimensions[i];
-        const dimensionIndex = this.rows.indexOf(dimension);
+    if (rowSubTotalsDimensions.length > 0) {
+      for (let i = 0; i < rowSubTotalsDimensions.length; i++) {
+        const dimension = rowSubTotalsDimensions[i];
+        const dimensionIndex = activeRows.indexOf(dimension);
 
-        if (dimensionIndex >= 0 && dimensionIndex < rowKeyParts.length) {
+        if (dimensionIndex >= 0 && dimensionIndex < activeRows.length - 1 && dimensionIndex < rowKeyParts.length) {
           // 构建行小计的键（截取到当前维度）
           const rowSubTotalKeyParts = rowKeyParts.slice(0, dimensionIndex + 1);
           if (this.rowHierarchyType !== 'tree') {
@@ -2782,11 +2888,15 @@ export class Dataset {
     }
 
     // 找出受影响的列小计
-    if (this.totals?.column?.subTotalsDimensions && this.totals.column.showSubTotals !== false) {
-      for (let j = 0; j < this.totals.column.subTotalsDimensions.length; j++) {
-        const colDimension = this.totals.column.subTotalsDimensions[j];
-        const colDimensionIndex = this.columns.indexOf(colDimension);
-        if (colDimensionIndex >= 0 && colDimensionIndex < colKeyParts.length) {
+    if (colSubTotalsDimensions.length > 0) {
+      for (let j = 0; j < colSubTotalsDimensions.length; j++) {
+        const colDimension = colSubTotalsDimensions[j];
+        const colDimensionIndex = activeColumns.indexOf(colDimension);
+        if (
+          colDimensionIndex >= 0 &&
+          colDimensionIndex < activeColumns.length - 1 &&
+          colDimensionIndex < colKeyParts.length
+        ) {
           const colSubTotalKeyParts = colKeyParts.slice(0, colDimensionIndex + 1);
           colSubTotalKeyParts.push(this.colSubTotalLabel);
           const flatColSubTotalKey = colSubTotalKeyParts.join(this.stringJoinChar);
@@ -2930,12 +3040,14 @@ export class Dataset {
   }) {
     this.rows = dataConfig.rows;
     this.columns = dataConfig.columns;
+    this.updateSubTotalsDimensionCache();
   }
   addRecords(records: any[]) {
     for (let i = 0, len = records.length; i < len; i++) {
       const record = records[i];
       this.processRecord(record);
     }
+    this.updateActiveDimensions();
     if (Array.isArray(this.records)) {
       this.records.push(records);
     }
