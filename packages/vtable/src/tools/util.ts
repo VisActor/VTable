@@ -53,6 +53,14 @@ export const isError = (v: any): boolean => isIt(v, 'error');
 export const isDocument = (v: any): boolean => isIt(v, 'document');
 export const isGlobal = (v: any): boolean => isIt(v, 'global');
 
+const hasOwn = Object.prototype.hasOwnProperty;
+
+function isPrototypeObject(value: any): boolean {
+  const Ctor = value && value.constructor;
+  const proto = (typeof Ctor === 'function' && Ctor.prototype) || Object.prototype;
+  return value === proto;
+}
+
 export function merge(target: any, ...sources: any[]): any {
   if (!sources.length) {
     return target || {};
@@ -61,8 +69,11 @@ export function merge(target: any, ...sources: any[]): any {
 
   if (isObject(target) && isObject(source)) {
     for (const key in source) {
+      if (key === '__proto__') {
+        continue;
+      }
       if (isObject(source[key])) {
-        if (!target[key]) {
+        if (!hasOwn.call(target, key) || !target[key] || isPrototypeObject(target[key])) {
           Object.assign(target, { [key]: {} });
         }
         if (!isObject(target[key])) {
@@ -85,8 +96,11 @@ export function ingoreNoneValueMerge(target: any, ...sources: any[]): any {
 
   if (isObject(target) && isObject(source)) {
     for (const key in source) {
+      if (key === '__proto__') {
+        continue;
+      }
       if (isObject(source[key])) {
-        if (!target[key]) {
+        if (!hasOwn.call(target, key) || !target[key] || isPrototypeObject(target[key])) {
           Object.assign(target, { [key]: {} });
         }
         if (!isObject(target[key])) {
