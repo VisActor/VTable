@@ -6,27 +6,30 @@ describe('vtable util merge prototype pollution guard', () => {
     delete (Object.prototype as any).enableHtmlAttribute;
   });
 
-  it('merge ignores __proto__, constructor, and prototype keys', () => {
+  it('merge prevents prototype pollution while preserving own constructor and prototype fields', () => {
     const payload = JSON.parse(
-      '{"__proto__":{"polluted":true},"constructor":{"prototype":{"enableHtmlAttribute":true}},"nested":{"a":1}}'
+      '{"__proto__":{"polluted":true},' +
+        '"constructor":{"prototype":{"enableHtmlAttribute":true}},"nested":{"a":1,"prototype":"A"}}'
     );
 
     const result = merge({}, payload);
 
-    expect(result.nested).toEqual({ a: 1 });
+    expect(result.nested).toEqual({ a: 1, prototype: 'A' });
+    expect(result.constructor).toEqual({ prototype: { enableHtmlAttribute: true } });
     expect(({} as any).polluted).toBeUndefined();
     expect(({} as any).enableHtmlAttribute).toBeUndefined();
   });
 
-  it('ingoreNoneValueMerge ignores __proto__, constructor, and prototype keys', () => {
+  it('ingoreNoneValueMerge prevents prototype pollution while preserving own constructor and prototype fields', () => {
     const payload = JSON.parse(
       '{"__proto__":{"polluted":true},' +
-        '"constructor":{"prototype":{"enableHtmlAttribute":true}},"nested":{"b":2,"c":null}}'
+        '"constructor":{"prototype":{"enableHtmlAttribute":true}},"nested":{"b":2,"c":null,"prototype":"B"}}'
     );
 
     const result = ingoreNoneValueMerge({ nested: { c: 3 } }, payload);
 
-    expect(result.nested).toEqual({ b: 2, c: 3 });
+    expect(result.nested).toEqual({ b: 2, c: 3, prototype: 'B' });
+    expect(result.constructor).toEqual({ prototype: { enableHtmlAttribute: true } });
     expect(({} as any).polluted).toBeUndefined();
     expect(({} as any).enableHtmlAttribute).toBeUndefined();
   });
