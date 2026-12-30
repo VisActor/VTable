@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <title>关键字搜索高亮</title>
+  <style>
+    body {
+      margin: 0;
+      font: 14px sans-serif;
+    }
+    #vTable {
+      width: 1280px;
+      height: 640px;
+    }
+  </style>
+  <main><div id="vTable"></div></main>
+  <script type="module">
+    import { createTable } from './search-highlight.ts';
+    const dispose = createTable();
+    window.addEventListener('pagehide', event => {
+      if (!event.persisted) dispose();
+    });
+  </script>
+</html>

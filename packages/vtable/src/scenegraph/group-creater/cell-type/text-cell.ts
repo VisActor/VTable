@@ -173,6 +173,10 @@ export function createCellGroup(
       height: Math.max(cellGroup.attribute.height, customElementsGroup.attribute.height ?? 0)
     });
   }
+  (cellGroup as any)._vtableTextHighlightRevision =
+    table.hasCellTextHighlight && !table.isCellTextHighlightVisible(col, row)
+      ? -1
+      : table.cellTextHighlightRenderRevision;
   return cellGroup;
 }
 

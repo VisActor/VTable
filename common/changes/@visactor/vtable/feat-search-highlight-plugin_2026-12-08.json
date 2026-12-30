@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@visactor/vtable",
+      "comment": "Add native text range highlighting hooks and invalidate stale search snapshots across data and view updates.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@visactor/vtable",
+  "email": "nikoohp@outlook.com"
+}

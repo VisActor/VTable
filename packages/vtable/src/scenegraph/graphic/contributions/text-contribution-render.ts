@@ -17,6 +17,29 @@ import {
 } from '@src/vrender';
 import { isString } from '@visactor/vutils';
 import { textMeasure } from '../../utils/text-measure';
+import { drawTextHighlight } from '../../utils/text-highlight';
+
+/** 在原生整行文字之前绘制背景，不改变字距、双向排版或字形基线。 */
+@injectable()
+export class TextHighlightBeforeRenderContribution implements ITextRenderContribution {
+  time = BaseRenderContributionTime.beforeFillStroke;
+  useStyle = true;
+  order = -1;
+  drawShape(text: IText, context: IContext2d, x: number, y: number) {
+    drawTextHighlight(text, context, x, y, false);
+  }
+}
+
+/** 前景颜色按真实选区裁剪后重绘整行，gap 文字继续使用原始颜色。 */
+@injectable()
+export class TextHighlightAfterRenderContribution implements ITextRenderContribution {
+  time = BaseRenderContributionTime.afterFillStroke;
+  useStyle = true;
+  order = -1;
+  drawShape(text: IText, context: IContext2d, x: number, y: number) {
+    drawTextHighlight(text, context, x, y, true);
+  }
+}
 
 @injectable()
 export class SuffixTextBeforeRenderContribution implements ITextRenderContribution {

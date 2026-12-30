@@ -11,6 +11,8 @@ const md = new MarkdownIt();
 const ACTIVE_ITEM_CLS = 'menu-item-active';
 const MENU_TITLE_CLS = 'menu-title';
 const LOCAL_STORAGE_KEY = 'VTABLE_DEMO';
+let disposeActiveDemo: (() => void) | undefined;
+let demoGeneration = 0;
 
 const evaluateCode = (code: string) => {
   // eslint-disable-next-line no-console
@@ -37,6 +39,7 @@ const handleClick = (e: { target: any }, isInit?: boolean) => {
     const name = triggerNode.dataset.name;
 
     if (path && name) {
+      const generation = ++demoGeneration;
       const prevActiveItems = document.getElementsByClassName(ACTIVE_ITEM_CLS);
 
       if (prevActiveItems && prevActiveItems.length) {
@@ -51,10 +54,14 @@ const handleClick = (e: { target: any }, isInit?: boolean) => {
         localStorage.setItem(LOCAL_STORAGE_KEY, name);
       }
 
+      const dispose = disposeActiveDemo;
+      disposeActiveDemo = undefined;
+      dispose?.();
       if (window.tableInstance) {
         window.tableInstance.release();
-        document.getElementById('vTable').innerHTML = null;
+        window.tableInstance = undefined;
       }
+      document.getElementById('vTable').innerHTML = '';
 
       let fileType = 'ts';
       if (path === 'custom-layout-jsx') {
@@ -62,6 +69,10 @@ const handleClick = (e: { target: any }, isInit?: boolean) => {
       }
       import(`./${path}/${name}.${fileType}`)
         .then(module => {
+          // 较早的模块即使较晚加载完成，也不能重新接管当前演示。
+          if (generation !== demoGeneration) {
+            return;
+          }
           // eslint-disable-next-line no-console
           console.info('%c %s', 'color: #1890ff;font-weight: bold', `当前 demo 路径：./examples/${path}/${name}.md`);
           // document.getElementById('article').innerHTML = module.html;
@@ -69,7 +80,8 @@ const handleClick = (e: { target: any }, isInit?: boolean) => {
           // evaluateCode(md.utils.unescapeAll(jsCode));
 
           if (module.createTable) {
-            module.createTable();
+            const cleanup = module.createTable();
+            disposeActiveDemo = typeof cleanup === 'function' ? cleanup : undefined;
           }
         })
         .catch(err => {

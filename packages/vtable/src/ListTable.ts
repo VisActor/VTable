@@ -90,6 +90,11 @@ import {
 // } from './scenegraph/group-creater/cell-type';
 
 const LAYOUT_COLUMN_STATE_KEYS = ['level', 'startIndex', 'id', 'levelSpan', 'size', 'startInTotal', 'hierarchyState'];
+type SourceRefreshOptions = {
+  reapplyFilter?: boolean;
+  reapplySort?: boolean;
+  clearRowHeightCache?: boolean;
+};
 
 function clearLayoutColumnState(columns: ColumnsDefine | undefined) {
   columns?.forEach(column => {
@@ -128,6 +133,8 @@ export class ListTable extends BaseTable implements ListTableAPI {
   declare options: ListTableConstructorOptions;
   showHeader = true;
   listTreeStickCellPlugin?: ListTreeStickCellPlugin;
+  private sourceViewMutation = 0;
+  private refreshedSourceViewMutation = 0;
 
   // eslint-disable-next-line default-param-last
   constructor(options: ListTableConstructorOptions);
@@ -203,6 +210,7 @@ export class ListTable extends BaseTable implements ListTableAPI {
     }
     // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
     this.resize();
+    this._cellTextHighlightDataReady = true;
     //为了确保用户监听得到这个事件 这里做了异步 确保vtable实例已经初始化完成
     setTimeout(() => {
       if (this.isReleased) {
@@ -260,35 +268,37 @@ export class ListTable extends BaseTable implements ListTableAPI {
       clearRowHeightCache: true
     }
   ) {
-    this.scenegraph.clearCells(); //将该代码提前 逻辑中有设置this.clear=true。refreshHeader逻辑中有判断clear这个值的地方
-    const oldHoverState = { col: this.stateManager.hover.cellPos.col, row: this.stateManager.hover.cellPos.row };
-    this.internalProps.columns = cloneDeepSpec(columns, ['children']);
-    generateAggregationForColumn(this);
-    // columns.forEach((colDefine, index) => {
-    //   if (colDefine.editor) {
-    //     this.internalProps.columns[index].editor = colDefine.editor;
-    //   }
-    // });
-    if (options?.clearColWidthCache) {
-      this.internalProps._widthResizedColMap.clear();
-    }
-    this.options.columns = columns;
-    this.internalProps.headerHelper.setTableColumnsEditor();
-    this._hasAutoImageColumn = undefined;
-    this.refreshHeader();
-    this.dataSource.updateColumns?.(this.internalProps.columns);
-    if (this.records && checkHasAggregationOnColumnDefine(this.internalProps.columns)) {
-      this.dataSource.processRecords(this.dataSource.dataSourceObj?.records ?? this.dataSource.dataSourceObj);
-    }
-    this.internalProps.useOneRowHeightFillAll = false;
+    return this.withCellTextHighlightMutation(() => {
+      this.scenegraph.clearCells(); //将该代码提前 逻辑中有设置this.clear=true。refreshHeader逻辑中有判断clear这个值的地方
+      const oldHoverState = { col: this.stateManager.hover.cellPos.col, row: this.stateManager.hover.cellPos.row };
+      this.internalProps.columns = cloneDeepSpec(columns, ['children']);
+      generateAggregationForColumn(this);
+      // columns.forEach((colDefine, index) => {
+      //   if (colDefine.editor) {
+      //     this.internalProps.columns[index].editor = colDefine.editor;
+      //   }
+      // });
+      if (options?.clearColWidthCache) {
+        this.internalProps._widthResizedColMap.clear();
+      }
+      this.options.columns = columns;
+      this.internalProps.headerHelper.setTableColumnsEditor();
+      this._hasAutoImageColumn = undefined;
+      this.refreshHeader();
+      this.dataSource.updateColumns?.(this.internalProps.columns);
+      if (this.records && checkHasAggregationOnColumnDefine(this.internalProps.columns)) {
+        this.dataSource.processRecords(this.dataSource.dataSourceObj?.records ?? this.dataSource.dataSourceObj);
+      }
+      this.internalProps.useOneRowHeightFillAll = false;
 
-    this.headerStyleCache = new Map();
-    this.bodyStyleCache = new Map();
-    this.bodyBottomStyleCache = new Map();
-    this.scenegraph.createSceneGraph(!!!options?.clearRowHeightCache);
-    this.stateManager.updateHoverPos(oldHoverState.col, oldHoverState.row);
-    this.renderAsync();
-    this.eventManager.updateEventBinder();
+      this.headerStyleCache = new Map();
+      this.bodyStyleCache = new Map();
+      this.bodyBottomStyleCache = new Map();
+      this.scenegraph.createSceneGraph(!!!options?.clearRowHeightCache);
+      this.stateManager.updateHoverPos(oldHoverState.col, oldHoverState.row);
+      this.renderAsync();
+      this.eventManager.updateEventBinder();
+    });
   }
 
   /**
@@ -785,100 +795,102 @@ export class ListTable extends BaseTable implements ListTableAPI {
       clearRowHeightCache: true
     }
   ) {
-    const internalProps = this.internalProps;
+    return this.withCellTextHighlightMutation(() => {
+      const internalProps = this.internalProps;
 
-    this.pluginManager.removeOrAddPlugins(options.plugins, options);
-    super.updateOption(options, updateConfig);
-    internalProps.frozenColDragHeaderMode =
-      options.dragOrder?.frozenColDragHeaderMode ?? options.frozenColDragHeaderMode;
-    //分页配置
-    this.pagination = options.pagination;
-    internalProps.sortState = options.sortState;
-    // internalProps.dataConfig = {}; // cloneDeep(options.dataConfig ?? {});
-    internalProps.dataConfig = (this.internalProps as ListTableProtected).groupBy
-      ? getGroupByDataConfig((this.internalProps as ListTableProtected).groupBy, options.addRecordRule)
-      : { addRecordRule: options.addRecordRule }; //cloneDeep(options.dataConfig ?? {});
-    //更新protectedSpace
-    this.showHeader = options.showHeader ?? true;
-    internalProps.columns = options.columns
-      ? cloneDeepSpec(options.columns, ['children'])
-      : options.header
-      ? cloneDeepSpec(options.header, ['children'])
-      : [];
-    generateAggregationForColumn(this);
-    // options.columns.forEach((colDefine, index) => {
-    //   if (colDefine.editor) {
-    //     internalProps.columns[index].editor = colDefine.editor;
-    //   }
-    // });
-    internalProps.enableTreeNodeMerge =
-      options.enableTreeNodeMerge ?? isValid((this.internalProps as ListTableProtected).groupBy) ?? false;
+      this.pluginManager.removeOrAddPlugins(options.plugins, options);
+      super.updateOption(options, updateConfig);
+      internalProps.frozenColDragHeaderMode =
+        options.dragOrder?.frozenColDragHeaderMode ?? options.frozenColDragHeaderMode;
+      //分页配置
+      this.pagination = options.pagination;
+      internalProps.sortState = options.sortState;
+      // internalProps.dataConfig = {}; // cloneDeep(options.dataConfig ?? {});
+      internalProps.dataConfig = (this.internalProps as ListTableProtected).groupBy
+        ? getGroupByDataConfig((this.internalProps as ListTableProtected).groupBy, options.addRecordRule)
+        : { addRecordRule: options.addRecordRule }; //cloneDeep(options.dataConfig ?? {});
+      //更新protectedSpace
+      this.showHeader = options.showHeader ?? true;
+      internalProps.columns = options.columns
+        ? cloneDeepSpec(options.columns, ['children'])
+        : options.header
+        ? cloneDeepSpec(options.header, ['children'])
+        : [];
+      generateAggregationForColumn(this);
+      // options.columns.forEach((colDefine, index) => {
+      //   if (colDefine.editor) {
+      //     internalProps.columns[index].editor = colDefine.editor;
+      //   }
+      // });
+      internalProps.enableTreeNodeMerge =
+        options.enableTreeNodeMerge ?? isValid((this.internalProps as ListTableProtected).groupBy) ?? false;
 
-    this.internalProps.headerHelper.setTableColumnsEditor();
-    // 处理转置
-    this.transpose = options.transpose ?? false;
-    // 更新表头
-    this.refreshHeader();
-    this.internalProps.useOneRowHeightFillAll = false;
+      this.internalProps.headerHelper.setTableColumnsEditor();
+      // 处理转置
+      this.transpose = options.transpose ?? false;
+      // 更新表头
+      this.refreshHeader();
+      this.internalProps.useOneRowHeightFillAll = false;
 
-    this.internalProps.columnWidthConfig = options.columnWidthConfig;
-    this.internalProps.rowHeightConfig = options.rowHeightConfig;
+      this.internalProps.columnWidthConfig = options.columnWidthConfig;
+      this.internalProps.rowHeightConfig = options.rowHeightConfig;
 
-    // this.hasMedia = null; // 避免重复绑定
-    // 清空目前数据
-    if (internalProps.releaseList) {
-      for (let i = internalProps.releaseList.length - 1; i >= 0; i--) {
-        const releaseObj = internalProps.releaseList[i];
-        if (releaseObj instanceof DataSource) {
-          releaseObj.updateColumns(this.internalProps.columns);
-        } else {
-          releaseObj?.release?.();
-          internalProps.releaseList.splice(i, 1);
+      // this.hasMedia = null; // 避免重复绑定
+      // 清空目前数据
+      if (internalProps.releaseList) {
+        for (let i = internalProps.releaseList.length - 1; i >= 0; i--) {
+          const releaseObj = internalProps.releaseList[i];
+          if (releaseObj instanceof DataSource) {
+            releaseObj.updateColumns(this.internalProps.columns);
+          } else {
+            releaseObj?.release?.();
+            internalProps.releaseList.splice(i, 1);
+          }
         }
       }
-    }
-    // // 恢复selection状态
-    // internalProps.selection.range = range;
-    // this._updateSize();
-    // 传入新数据
-    if (options.dataSource && this.dataSource !== options.dataSource) {
-      // _setDataSource(this, options.dataSource);
-      this.dataSource = options.dataSource;
-    } else if (options.records) {
-      this.setRecords(options.records as any, {
-        sortState: options.sortState
-      });
-    } else {
-      this.refreshRowColCount();
-      this._resetFrozenColCount();
-      // 生成单元格场景树
-      this.scenegraph.createSceneGraph();
-      this.render();
-    }
-    if (options.title) {
-      const Title = Factory.getComponent('title') as ITitleComponent;
-      internalProps.title = new Title(options.title, this);
-      // this.scenegraph.resize();//下面有个resize了 所以这个可以去掉
-    }
-    if (this.options.emptyTip) {
-      if (this.internalProps.emptyTip) {
-        this.internalProps.emptyTip?.resetVisible();
+      // // 恢复selection状态
+      // internalProps.selection.range = range;
+      // this._updateSize();
+      // 传入新数据
+      if (options.dataSource && this.dataSource !== options.dataSource) {
+        // _setDataSource(this, options.dataSource);
+        this.dataSource = options.dataSource;
+      } else if (options.records) {
+        this.setRecords(options.records as any, {
+          sortState: options.sortState
+        });
       } else {
-        const EmptyTip = Factory.getComponent('emptyTip') as IEmptyTipComponent;
-        this.internalProps.emptyTip = new EmptyTip(this.options.emptyTip, this);
-        this.internalProps.emptyTip?.resetVisible();
+        this.refreshRowColCount();
+        this._resetFrozenColCount();
+        // 生成单元格场景树
+        this.scenegraph.createSceneGraph();
+        this.render();
       }
-    }
-    this.pluginManager.updatePlugins(options.plugins);
-    // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
-    this.resize();
-    setTimeout(() => {
-      // // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
-      // this.resize();
-      this.fireListeners(TABLE_EVENT_TYPE.UPDATED, null);
-    }, 0);
-    return new Promise(resolve => {
-      setTimeout(resolve, 0);
+      if (options.title) {
+        const Title = Factory.getComponent('title') as ITitleComponent;
+        internalProps.title = new Title(options.title, this);
+        // this.scenegraph.resize();//下面有个resize了 所以这个可以去掉
+      }
+      if (this.options.emptyTip) {
+        if (this.internalProps.emptyTip) {
+          this.internalProps.emptyTip?.resetVisible();
+        } else {
+          const EmptyTip = Factory.getComponent('emptyTip') as IEmptyTipComponent;
+          this.internalProps.emptyTip = new EmptyTip(this.options.emptyTip, this);
+          this.internalProps.emptyTip?.resetVisible();
+        }
+      }
+      this.pluginManager.updatePlugins(options.plugins);
+      // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
+      this.resize();
+      setTimeout(() => {
+        // // 首次布局同样通过 BaseTable.resize() 完成，遵循 componentLayoutOrder 中的 title/legend 优先级
+        // this.resize();
+        this.fireListeners(TABLE_EVENT_TYPE.UPDATED, null);
+      }, 0);
+      return new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
   }
   /**
@@ -886,24 +898,26 @@ export class ListTable extends BaseTable implements ListTableAPI {
    * @param pagination 修改页码
    */
   updatePagination(pagination: IPagination): void {
-    if (this.pagination) {
-      typeof pagination.currentPage === 'number' &&
-        pagination.currentPage >= 0 &&
-        (this.pagination.currentPage = pagination.currentPage);
-      pagination.perPageCount &&
-        (this.pagination.perPageCount = pagination.perPageCount || this.pagination.perPageCount);
-      this.internalProps.layoutMap.clearCellRangeMap();
-      this.internalProps.useOneRowHeightFillAll = false;
-      // 清空单元格内容
-      this.scenegraph.clearCells();
-      //数据源缓存数据更新
-      this.dataSource.updatePagination(this.pagination);
-      this.refreshRowColCount();
-      this.stateManager.initCheckedState(this.records);
-      // 生成单元格场景树
-      this.scenegraph.createSceneGraph();
-      this.renderAsync();
-    }
+    return this.withCellTextHighlightMutation(() => {
+      if (this.pagination) {
+        typeof pagination.currentPage === 'number' &&
+          pagination.currentPage >= 0 &&
+          (this.pagination.currentPage = pagination.currentPage);
+        pagination.perPageCount &&
+          (this.pagination.perPageCount = pagination.perPageCount || this.pagination.perPageCount);
+        this.internalProps.layoutMap.clearCellRangeMap();
+        this.internalProps.useOneRowHeightFillAll = false;
+        // 清空单元格内容
+        this.scenegraph.clearCells();
+        //数据源缓存数据更新
+        this.dataSource.updatePagination(this.pagination);
+        this.refreshRowColCount();
+        this.stateManager.initCheckedState(this.records);
+        // 生成单元格场景树
+        this.scenegraph.createSceneGraph();
+        this.renderAsync();
+      }
+    });
   }
   /** @private */
   refreshHeader(): void {
@@ -1083,6 +1097,10 @@ export class ListTable extends BaseTable implements ListTableAPI {
         adjustHeightResizedRowMap(moveContext, this);
       }
       this.syncColumnsStateFromLayoutMap();
+      if (moveContext.sourceIndex !== moveContext.targetIndex) {
+        // 公开移动入口与真实拖拽共用这里，不能只依赖拖拽事件清除旧坐标。
+        this.invalidateCellTextHighlights();
+      }
       return moveContext;
     }
     return null;
@@ -1120,7 +1138,12 @@ export class ListTable extends BaseTable implements ListTableAPI {
       sourceIndex = this.getRecordShowIndexByCell(0, sourceIndex);
       targetIndex = this.getRecordShowIndexByCell(0, targetIndex);
     }
-    this.dataSource.changeOrder(sourceIndex, targetIndex);
+    // 端点可能引用同一对象，只能由实际重排入口报告结果，不能比较首尾引用。
+    const changed = this.dataSource.changeOrder(sourceIndex, targetIndex);
+    // 自定义 DataSource 覆写可以保持既有 void 返回，执行非同位委托时保守失效。
+    if (changed === true || (changed === undefined && sourceIndex !== targetIndex)) {
+      this.invalidateCellTextHighlights();
+    }
   }
   /**
    * 方法适用于获取body中某条数据的行列号
@@ -1388,6 +1411,8 @@ export class ListTable extends BaseTable implements ListTableAPI {
         this.scenegraph.updateChartSizeForResizeColWidth(-1); // 如果收起展开有性能问题 可以排查下这个防范
       }
     }
+    // 纯展开/折叠只改变可见坐标，不能让按原始树路径保存的结果因自身展开而失效。
+    this.invalidateCellTextHighlightView();
   }
 
   _hasHierarchyTreeHeader() {
@@ -1436,55 +1461,57 @@ export class ListTable extends BaseTable implements ListTableAPI {
    * @param executeSort 是否执行内部排序逻辑，设置false将只更新图标状态
    */
   updateSortState(sortState: SortState[] | SortState | null, executeSort: boolean = true) {
-    const nextSortState = Array.isArray(sortState) ? sortState : sortState ? [sortState] : [];
-    const normalizedSortState = nextSortState.filter(Boolean) as SortState[];
+    return this.withCellTextHighlightMutation(() => {
+      const nextSortState = Array.isArray(sortState) ? sortState : sortState ? [sortState] : [];
+      const normalizedSortState = nextSortState.filter(Boolean) as SortState[];
 
-    if (normalizedSortState.length) {
-      this.internalProps.sortState = sortState;
-    } else {
-      this.internalProps.sortState = null;
-    }
-
-    if (executeSort) {
       if (normalizedSortState.length) {
-        if (this.internalProps.layoutMap.headerObjects.some(item => item.define.sort !== false)) {
-          this.dataSource.sort(
-            normalizedSortState.map((item: any) => {
-              const sortFunc = this._getSortFuncFromHeaderOption(this.internalProps.columns, item.field);
-              const hd = this.internalProps.layoutMap.headerObjects.find(
-                (col: any) => col && isSameField(col.field, item.field)
-              );
-              return {
-                field: item.field,
-                order: item.order,
-                orderFn: sortFunc ?? defaultOrderFn
-              };
-            })
-          );
+        this.internalProps.sortState = sortState;
+      } else {
+        this.internalProps.sortState = null;
+      }
+
+      if (executeSort) {
+        if (normalizedSortState.length) {
+          if (this.internalProps.layoutMap.headerObjects.some(item => item.define.sort !== false)) {
+            this.dataSource.sort(
+              normalizedSortState.map((item: any) => {
+                const sortFunc = this._getSortFuncFromHeaderOption(this.internalProps.columns, item.field);
+                const hd = this.internalProps.layoutMap.headerObjects.find(
+                  (col: any) => col && isSameField(col.field, item.field)
+                );
+                return {
+                  field: item.field,
+                  order: item.order,
+                  orderFn: sortFunc ?? defaultOrderFn
+                };
+              })
+            );
+
+            this.internalProps.layoutMap.clearCellRangeMap();
+            this.internalProps.useOneRowHeightFillAll = false;
+            this.scenegraph.sortCell();
+          }
+        } else {
+          const ds: any = this.dataSource as any;
+          const sourceLength = ds?.sourceLength ?? ds?._sourceLength ?? ds?.length ?? 0;
+          if (ds?.sortedIndexMap?.clear) {
+            ds.sortedIndexMap.clear();
+          }
+          if (typeof ds.currentIndexedData !== 'undefined') {
+            ds.currentIndexedData = Array.from({ length: sourceLength }, (_: any, i: number) => i);
+          }
+          ds.lastSortStates = [];
+          ds.updatePagination?.(ds.pagination);
 
           this.internalProps.layoutMap.clearCellRangeMap();
           this.internalProps.useOneRowHeightFillAll = false;
           this.scenegraph.sortCell();
         }
-      } else {
-        const ds: any = this.dataSource as any;
-        const sourceLength = ds?.sourceLength ?? ds?._sourceLength ?? ds?.length ?? 0;
-        if (ds?.sortedIndexMap?.clear) {
-          ds.sortedIndexMap.clear();
-        }
-        if (typeof ds.currentIndexedData !== 'undefined') {
-          ds.currentIndexedData = Array.from({ length: sourceLength }, (_: any, i: number) => i);
-        }
-        ds.lastSortStates = [];
-        ds.updatePagination?.(ds.pagination);
-
-        this.internalProps.layoutMap.clearCellRangeMap();
-        this.internalProps.useOneRowHeightFillAll = false;
-        this.scenegraph.sortCell();
       }
-    }
 
-    this.stateManager.updateSortState(normalizedSortState);
+      this.stateManager.updateSortState(normalizedSortState);
+    }, executeSort);
   }
   updateFilterRules(
     filterRules: FilterRules,
@@ -1494,23 +1521,25 @@ export class ListTable extends BaseTable implements ListTableAPI {
       onFilterRecordsEnd?: (records: any[]) => any[];
     } = { clearRowHeightCache: true }
   ) {
-    this.scenegraph.clearCells();
-    // 配合 syncRecordOperationsToSourceRecords：筛选态新增的“草稿行”会被临时强制保留在筛选视图中；
-    // 当用户主动 updateFilterRules 时清空，保证本次筛选结果严格由 filterRules 决定。
-    if (options?.clearForceVisibleRecords !== false) {
-      (this.dataSource as any).clearForceVisibleRecords?.();
-    }
-    if (this.sortState) {
-      this.dataSource.updateFilterRulesForSorted(filterRules);
-      sortRecords(this);
-    } else {
-      this.dataSource.updateFilterRules(filterRules, options?.onFilterRecordsEnd);
-    }
-    this.refreshRowColCount();
-    this.stateManager.initCheckedState(this.records);
-    this.scenegraph.createSceneGraph(!!!options?.clearRowHeightCache);
-    this.internalProps.emptyTip?.resetVisible();
-    this.resize();
+    return this.withCellTextHighlightMutation(() => {
+      this.scenegraph.clearCells();
+      // 配合 syncRecordOperationsToSourceRecords：筛选态新增的“草稿行”会被临时强制保留在筛选视图中；
+      // 当用户主动 updateFilterRules 时清空，保证本次筛选结果严格由 filterRules 决定。
+      if (options?.clearForceVisibleRecords !== false) {
+        (this.dataSource as any).clearForceVisibleRecords?.();
+      }
+      if (this.sortState) {
+        this.dataSource.updateFilterRulesForSorted(filterRules);
+        sortRecords(this);
+      } else {
+        this.dataSource.updateFilterRules(filterRules, options?.onFilterRecordsEnd);
+      }
+      this.refreshRowColCount();
+      this.stateManager.initCheckedState(this.records);
+      this.scenegraph.createSceneGraph(!!!options?.clearRowHeightCache);
+      this.internalProps.emptyTip?.resetVisible();
+      this.resize();
+    });
   }
   /** 获取过滤后的数据 */
   getFilteredRecords() {
@@ -1613,118 +1642,129 @@ export class ListTable extends BaseTable implements ListTableAPI {
    * @param option 附近参数，其中的sortState为排序状态，如果设置null 将清除目前的排序状态
    */
   setRecords(records: Array<any>, option?: { sortState?: SortState | SortState[] | null }): void {
-    this.stateManager.endResizeIfResizing();
-    clearChartRenderQueue();
-    // 释放事件 及 对象
-    this.internalProps.dataSource?.release();
-    // 过滤掉dataSource的引用
-    this.internalProps.releaseList = this.internalProps.releaseList?.filter((item: any) => !item.dataSourceObj);
-    this.internalProps.dataSource = null;
-    let sort: SortState | SortState[];
-    if (Array.isArray(option) || (option as any)?.order) {
-      //兼容之前第二个参数为sort的情况
-      sort = <any>option;
-    } else if (option) {
-      sort = option.sortState;
-    } else if (option === null) {
-      //兼容之前第二个参数为null来清除sort排序状态的逻辑
-      sort = null;
-    }
-    const time = typeof window !== 'undefined' ? window.performance.now() : 0;
-    const oldHoverState = { col: this.stateManager.hover.cellPos.col, row: this.stateManager.hover.cellPos.row };
-    const oldScrollLeft = this.stateManager.scroll.horizontalBarPos;
-    const oldScrollTop = this.stateManager.scroll.verticalBarPos;
-    // 清空单元格内容
-    this.scenegraph.clearCells();
-
-    //重复逻辑抽取updateWidthHeight
-    if (sort !== undefined) {
-      if (sort === null || (!Array.isArray(sort) && isValid(sort.field)) || Array.isArray(sort)) {
-        this.internalProps.sortState = this.internalProps.multipleSort ? (Array.isArray(sort) ? sort : [sort]) : sort;
-        this.stateManager.setSortState((this as any).sortState as SortState);
+    return this.withCellTextHighlightMutation(() => {
+      this.stateManager.endResizeIfResizing();
+      clearChartRenderQueue();
+      // 释放事件 及 对象
+      this.internalProps.dataSource?.release();
+      // 过滤掉dataSource的引用
+      this.internalProps.releaseList = this.internalProps.releaseList?.filter((item: any) => !item.dataSourceObj);
+      this.internalProps.dataSource = null;
+      let sort: SortState | SortState[];
+      if (Array.isArray(option) || (option as any)?.order) {
+        //兼容之前第二个参数为sort的情况
+        sort = <any>option;
+      } else if (option) {
+        sort = option.sortState;
+      } else if (option === null) {
+        //兼容之前第二个参数为null来清除sort排序状态的逻辑
+        sort = null;
       }
-    }
-    if (records) {
-      _setRecords(this, records);
-      if ((this as any).sortState) {
-        const sortState = Array.isArray((this as any).sortState) ? (this as any).sortState : [(this as any).sortState];
+      const time = typeof window !== 'undefined' ? window.performance.now() : 0;
+      const oldHoverState = { col: this.stateManager.hover.cellPos.col, row: this.stateManager.hover.cellPos.row };
+      const oldScrollLeft = this.stateManager.scroll.horizontalBarPos;
+      const oldScrollTop = this.stateManager.scroll.verticalBarPos;
+      // 清空单元格内容
+      this.scenegraph.clearCells();
 
-        // 根据sort规则进行排序
-        if (sortState.some((item: any) => item.order && item.field && item.order !== 'normal')) {
-          // hd?.define?.sort && //如果这里也判断 那想要利用sortState来排序 但不显示排序图标就实现不了
-          if (this.internalProps.layoutMap.headerObjectsIncludeHided.some(item => item.define.sort !== false)) {
-            this.dataSource.sort(
-              sortState.map((item: any) => {
-                const sortFunc = this._getSortFuncFromHeaderOption(undefined, item.field);
-                // 如果sort传入的信息不能生成正确的sortFunc，直接更新表格，避免首次加载无法正常显示内容
-                const hd = this.internalProps.layoutMap.headerObjectsIncludeHided.find(
-                  (col: any) => col && isSameField(col.field, item.field)
-                );
-                return {
-                  field: item.field,
-                  order: item.order || 'asc',
-                  orderFn: sortFunc ?? defaultOrderFn
-                };
-              })
-            );
-          }
+      //重复逻辑抽取updateWidthHeight
+      if (sort !== undefined) {
+        if (sort === null || (!Array.isArray(sort) && isValid(sort.field)) || Array.isArray(sort)) {
+          this.internalProps.sortState = this.internalProps.multipleSort ? (Array.isArray(sort) ? sort : [sort]) : sort;
+          this.stateManager.setSortState((this as any).sortState as SortState);
         }
       }
-      this.refreshRowColCount();
-    } else {
-      _setRecords(this, records);
-    }
+      if (records) {
+        _setRecords(this, records);
+        if ((this as any).sortState) {
+          const sortState = Array.isArray((this as any).sortState)
+            ? (this as any).sortState
+            : [(this as any).sortState];
 
-    this.stateManager.initCheckedState(records);
-    // this.internalProps.frozenColCount = this.options.frozenColCount || this.rowHeaderLevelCount;
-    // 生成单元格场景树
-    this.clearCellStyleCache();
-    this.stateManager.scroll.horizontalBarPos = 0;
-    this.stateManager.scroll.verticalBarPos = 0;
-    this.scenegraph.createSceneGraph();
-    this.stateManager.updateHoverPos(oldHoverState.col, oldHoverState.row);
-
-    this._updateSize();
-    // if (this.internalProps.title && !this.internalProps.title.isReleased) {
-    //   this.internalProps.title.resize();
-    // }
-    // 组件布局优先级仅影响 title/legend 的布局与可用绘制区域缩减顺序
-    const layoutOrder = this.options.componentLayoutOrder ?? ['legend', 'title'];
-    layoutOrder.forEach(component => {
-      if (component === 'legend') {
-        this.internalProps.legends?.forEach(legend => {
-          legend?.resize();
-        });
-      } else if (component === 'title') {
-        this.internalProps.title?.resize();
-      }
-    });
-
-    this.scenegraph.resize();
-    if (oldScrollLeft) {
-      this.stateManager.setScrollLeft(oldScrollLeft, undefined, false);
-    }
-    if (oldScrollTop) {
-      this.stateManager.setScrollTop(oldScrollTop, undefined, false);
-    }
-
-    if (this.options.emptyTip) {
-      if (this.internalProps.emptyTip) {
-        this.internalProps.emptyTip?.resetVisible();
+          // 根据sort规则进行排序
+          if (sortState.some((item: any) => item.order && item.field && item.order !== 'normal')) {
+            // hd?.define?.sort && //如果这里也判断 那想要利用sortState来排序 但不显示排序图标就实现不了
+            if (this.internalProps.layoutMap.headerObjectsIncludeHided.some(item => item.define.sort !== false)) {
+              this.dataSource.sort(
+                sortState.map((item: any) => {
+                  const sortFunc = this._getSortFuncFromHeaderOption(undefined, item.field);
+                  // 如果sort传入的信息不能生成正确的sortFunc，直接更新表格，避免首次加载无法正常显示内容
+                  const hd = this.internalProps.layoutMap.headerObjectsIncludeHided.find(
+                    (col: any) => col && isSameField(col.field, item.field)
+                  );
+                  return {
+                    field: item.field,
+                    order: item.order || 'asc',
+                    orderFn: sortFunc ?? defaultOrderFn
+                  };
+                })
+              );
+            }
+          }
+        }
+        this.refreshRowColCount();
       } else {
-        const EmptyTip = Factory.getComponent('emptyTip') as IEmptyTipComponent;
-        this.internalProps.emptyTip = new EmptyTip(this.options.emptyTip, this);
-        this.internalProps.emptyTip?.resetVisible();
+        _setRecords(this, records);
       }
-    }
 
-    this.render();
-    if (isValid(oldHoverState.col) && isValid(oldHoverState.row) && oldHoverState.col >= 0 && oldHoverState.row >= 0) {
-      setTimeout(() => {
-        this.internalProps?.tooltipHandler.showTooltip(oldHoverState.col, oldHoverState.row);
-      }, 0);
-    }
-    console.log('setRecords cost time:', (typeof window !== 'undefined' ? window.performance.now() : 0) - time);
+      // 新数据源已应用排序，旧数据源积压的刷新状态不能遗留到下一次同值写入。
+      this.refreshedSourceViewMutation = this.sourceViewMutation;
+      this.stateManager.initCheckedState(records);
+      // this.internalProps.frozenColCount = this.options.frozenColCount || this.rowHeaderLevelCount;
+      // 生成单元格场景树
+      this.clearCellStyleCache();
+      this.stateManager.scroll.horizontalBarPos = 0;
+      this.stateManager.scroll.verticalBarPos = 0;
+      this.scenegraph.createSceneGraph();
+      this.stateManager.updateHoverPos(oldHoverState.col, oldHoverState.row);
+
+      this._updateSize();
+      // if (this.internalProps.title && !this.internalProps.title.isReleased) {
+      //   this.internalProps.title.resize();
+      // }
+      // 组件布局优先级仅影响 title/legend 的布局与可用绘制区域缩减顺序
+      const layoutOrder = this.options.componentLayoutOrder ?? ['legend', 'title'];
+      layoutOrder.forEach(component => {
+        if (component === 'legend') {
+          this.internalProps.legends?.forEach(legend => {
+            legend?.resize();
+          });
+        } else if (component === 'title') {
+          this.internalProps.title?.resize();
+        }
+      });
+
+      this.scenegraph.resize();
+      if (oldScrollLeft) {
+        this.stateManager.setScrollLeft(oldScrollLeft, undefined, false);
+      }
+      if (oldScrollTop) {
+        this.stateManager.setScrollTop(oldScrollTop, undefined, false);
+      }
+
+      if (this.options.emptyTip) {
+        if (this.internalProps.emptyTip) {
+          this.internalProps.emptyTip?.resetVisible();
+        } else {
+          const EmptyTip = Factory.getComponent('emptyTip') as IEmptyTipComponent;
+          this.internalProps.emptyTip = new EmptyTip(this.options.emptyTip, this);
+          this.internalProps.emptyTip?.resetVisible();
+        }
+      }
+
+      this.render();
+      if (
+        isValid(oldHoverState.col) &&
+        isValid(oldHoverState.row) &&
+        oldHoverState.col >= 0 &&
+        oldHoverState.row >= 0
+      ) {
+        setTimeout(() => {
+          this.internalProps?.tooltipHandler.showTooltip(oldHoverState.col, oldHoverState.row);
+        }, 0);
+      }
+      console.log('setRecords cost time:', (typeof window !== 'undefined' ? window.performance.now() : 0) - time);
+    });
   }
   /**
    * 基本表格树形展示场景下，如果需要动态插入子节点的数据可以配合使用该接口，其他情况不适用
@@ -1734,11 +1774,14 @@ export class ListTable extends BaseTable implements ListTableAPI {
    * @param recalculateColWidths  是否重新计算列宽 默认为true.（设置width:auto或者 autoWidth 情况下才有必要考虑该参数）
    */
   setRecordChildren(records: any[], col: number, row: number, recalculateColWidths: boolean = true) {
-    const record = this.getCellOriginRecord(col, row);
-    record.children = records;
-    const index = this.getRecordShowIndexByCell(col, row);
-    this.dataSource.setRecord(record, index);
-    this._refreshHierarchyState(col, row, recalculateColWidths);
+    return this.withCellTextHighlightMutation(() => {
+      const record = this.getCellOriginRecord(col, row);
+      record.children = records;
+      const index = this.getRecordShowIndexByCell(col, row);
+      this.dataSource.setRecord(record, index);
+      // 显式替换子记录可能保留原数组引用，仍按数据替换使旧节点路径命中失效。
+      this._refreshHierarchyState(col, row, recalculateColWidths);
+    });
   }
 
   startEditCell(col?: number, row?: number, value?: string | number) {
@@ -1898,16 +1941,18 @@ export class ListTable extends BaseTable implements ListTableAPI {
    * recordIndex 为源数据中的索引：普通表格为 number；树形表格为 number[]（children 路径）。
    */
   changeSourceCellValue(recordIndex: number | number[], field: FieldDef, value: string | number | null) {
-    const tableIndex = this.getTableIndexByRecordIndex(recordIndex);
+    const tableIndex = this.dataSource.getTableIndex(recordIndex);
     const cellAddr = this.getCellAddrByFieldRecord(field, recordIndex);
     if (tableIndex < 0 || cellAddr.col < 0 || cellAddr.row < 0) {
       return;
     }
-    this.dataSource.changeFieldValue(value, tableIndex, field, cellAddr.col, cellAddr.row, this);
     const beforeChangeValue = this.getCellRawValue(cellAddr.col, cellAddr.row);
     const oldValue = this.getCellOriginValue(cellAddr.col, cellAddr.row);
+    this.dataSource.changeFieldValue(value, tableIndex, field, cellAddr.col, cellAddr.row, this);
     const changedValue = this.getCellOriginValue(cellAddr.col, cellAddr.row);
     if (oldValue !== changedValue) {
+      this._markSourceViewMutation();
+      this.invalidateCellTextHighlights();
       const changeValue = {
         col: cellAddr.col,
         row: cellAddr.row,
@@ -1941,27 +1986,18 @@ export class ListTable extends BaseTable implements ListTableAPI {
     const noTriggerChangeCellValuesEvent = options?.noTriggerChangeCellValuesEvent;
     const autoRefresh = options?.autoRefresh ?? true;
 
-    const records = (this.dataSource as DataSource).dataSourceObj?.records as any[] | undefined;
-    let record: any;
-    let oldValue: any;
-    if (Array.isArray(records) && (typeof field === 'string' || typeof field === 'number' || Array.isArray(field))) {
-      record = Array.isArray(recordIndex) ? getValueFromDeepArray(records, recordIndex) : records[recordIndex];
-      oldValue = getRecordFieldValue(record, field);
-    }
-
+    const oldValue = this.getSourceRecordFieldValue(recordIndex, field);
     this.dataSource.changeFieldValueByRecordIndex(value, recordIndex, field, this);
-    if (Array.isArray(records)) {
-      record = Array.isArray(recordIndex) ? getValueFromDeepArray(records, recordIndex) : records[recordIndex];
+    const changedValue = this.getSourceRecordFieldValue(recordIndex, field);
+    const hasChanges = oldValue !== changedValue;
+    if (hasChanges) {
+      this._markSourceViewMutation();
+      this.invalidateCellTextHighlights();
     }
 
     if (!triggerEvent) {
       return;
     }
-
-    const changedValue =
-      record && (typeof field === 'string' || typeof field === 'number' || Array.isArray(field))
-        ? getRecordFieldValue(record, field)
-        : (value as any);
 
     if (oldValue !== changedValue) {
       const cellAddr = this.getCellAddrByFieldRecord(field, recordIndex);
@@ -1981,7 +2017,14 @@ export class ListTable extends BaseTable implements ListTableAPI {
     }
 
     if (autoRefresh) {
-      this.refreshAfterSourceChange();
+      try {
+        this.refreshSourceView();
+      } finally {
+        // 绘制异常也可能发生在重排之后，事件期间建立的源数据快照仍须失效。
+        if (hasChanges) {
+          this.invalidateCellTextHighlights();
+        }
+      }
     }
   }
 
@@ -2022,6 +2065,7 @@ export class ListTable extends BaseTable implements ListTableAPI {
     const triggerEvent = options?.triggerEvent ?? true;
     const noTriggerChangeCellValuesEvent = options?.noTriggerChangeCellValuesEvent;
     const autoRefresh = options?.autoRefresh ?? true;
+    let hasChanges = false;
 
     const resultChangeValues: {
       col: number;
@@ -2036,24 +2080,16 @@ export class ListTable extends BaseTable implements ListTableAPI {
     for (let i = 0; i < changeValues.length; i++) {
       const { recordIndex, field, value } = changeValues[i];
 
-      const records = (this.dataSource as DataSource).dataSourceObj?.records as any[] | undefined;
-      let record: any;
-      let oldValue: any;
-      if (Array.isArray(records) && (typeof field === 'string' || typeof field === 'number' || Array.isArray(field))) {
-        record = Array.isArray(recordIndex) ? getValueFromDeepArray(records, recordIndex) : records[recordIndex];
-        oldValue = getRecordFieldValue(record, field);
-      }
-
+      const oldValue = this.getSourceRecordFieldValue(recordIndex, field);
       this.dataSource.changeFieldValueByRecordIndex(value, recordIndex, field, this);
-      if (Array.isArray(records)) {
-        record = Array.isArray(recordIndex) ? getValueFromDeepArray(records, recordIndex) : records[recordIndex];
+      const changedValue = this.getSourceRecordFieldValue(recordIndex, field);
+      if (oldValue !== changedValue) {
+        hasChanges = true;
+        this._markSourceViewMutation();
+        this.invalidateCellTextHighlights();
       }
 
       if (triggerEvent) {
-        const changedValue =
-          record && (typeof field === 'string' || typeof field === 'number' || Array.isArray(field))
-            ? getRecordFieldValue(record, field)
-            : (value as any);
         if (oldValue !== changedValue) {
           const changeValue = {
             col: (this.getCellAddrByFieldRecord(field, recordIndex)?.col ?? -1) as number,
@@ -2075,8 +2111,28 @@ export class ListTable extends BaseTable implements ListTableAPI {
     }
 
     if (autoRefresh) {
-      this.refreshAfterSourceChange();
+      try {
+        this.refreshSourceView();
+      } finally {
+        // 批量入口与单条入口共用异常收尾，不能因刷新失败保留聚合事件的旧查询。
+        if (hasChanges) {
+          this.invalidateCellTextHighlights();
+        }
+      }
     }
+  }
+
+  /** 只读取目标源字段，以实际写入结果判断失效，不把不支持的字段当作已修改。 */
+  private getSourceRecordFieldValue(recordIndex: number | number[], field: FieldDef) {
+    if (typeof field !== 'string' && typeof field !== 'number' && !Array.isArray(field)) {
+      return undefined;
+    }
+    const records = (this.dataSource as DataSource).dataSourceObj?.records;
+    if (!Array.isArray(records)) {
+      return undefined;
+    }
+    const record = Array.isArray(recordIndex) ? getValueFromDeepArray(records, recordIndex) : records[recordIndex];
+    return getRecordFieldValue(record, field);
   }
 
   /**
@@ -2104,60 +2160,93 @@ export class ListTable extends BaseTable implements ListTableAPI {
    * @param reapplySort 是否重新应用排序（默认 true）
    * @param clearRowHeightCache 是否清理行高缓存（默认 true）
    */
-  refreshAfterSourceChange(options?: {
-    reapplyFilter?: boolean;
-    reapplySort?: boolean;
-    clearRowHeightCache?: boolean;
-  }) {
+  refreshAfterSourceChange(options?: SourceRefreshOptions) {
+    try {
+      this.refreshSourceView(options);
+    } finally {
+      // 公开刷新是源变更通知；完成后再失效，也覆盖刷新回调中重入启动的查询。
+      this.invalidateCellTextHighlights();
+    }
+  }
+
+  /** @internal 供实际写入入口登记尚未应用到筛选、排序或分组视图的源变更。 */
+  _markSourceViewMutation(): number {
+    return ++this.sourceViewMutation;
+  }
+
+  /** @internal 在内部重排开始前保存当前源变更快照。 */
+  _getSourceViewMutation(): number {
+    return this.sourceViewMutation;
+  }
+
+  /** @internal 仅消费已完成重排的快照，不覆盖回调中新产生的源变更。 */
+  _consumeSourceViewMutation(mutation: number): void {
+    this.refreshedSourceViewMutation = Math.max(this.refreshedSourceViewMutation, mutation);
+  }
+
+  /** 内部写入已按实际变更管理版本，同值自动刷新不应被当作新的源变更通知。 */
+  private refreshSourceView(options?: SourceRefreshOptions) {
     const reapplyFilter = options?.reapplyFilter ?? true;
     const reapplySort = options?.reapplySort ?? true;
     const clearRowHeightCache = options?.clearRowHeightCache ?? true;
+    const mutation = this.sourceViewMutation;
+    const hasPendingSourceChange = mutation > this.refreshedSourceViewMutation;
+    const hasSort = !!this.sortState;
+    const hasFilterOrGroup = !!this.dataSource.dataConfig?.filterRules?.length || !!this.internalProps.groupBy;
+    const mayReorder = (hasSort && reapplySort) || (hasFilterOrGroup && reapplyFilter);
 
-    this.scenegraph.clearCells();
+    return this.withCellTextHighlightViewMutation(() => {
+      this.scenegraph.clearCells();
 
-    if (this.sortState && reapplySort) {
-      (this.dataSource as any).clearSortedIndexMap?.();
-      (this.dataSource as any).sortedIndexMap?.clear?.();
-    }
-
-    if (reapplyFilter) {
       if (this.sortState && reapplySort) {
-        this.dataSource.updateFilterRulesForSorted(this.dataSource.dataConfig?.filterRules);
-        sortRecords(this);
-      } else {
-        this.dataSource.updateFilterRules(this.dataSource.dataConfig?.filterRules);
+        (this.dataSource as any).clearSortedIndexMap?.();
+        (this.dataSource as any).sortedIndexMap?.clear?.();
       }
-    } else if (this.sortState && reapplySort) {
-      sortRecords(this);
-    }
 
-    const traverseColumns = (columns: ColumnsDefine) => {
-      for (let i = 0; i < (columns?.length ?? 0); i++) {
-        const column: any = columns[i];
-        const aggregators = column?.vtable_aggregator;
-        if (aggregators) {
-          if (Array.isArray(aggregators)) {
-            for (let j = 0; j < aggregators.length; j++) {
-              aggregators[j]?.recalculate?.();
+      if (reapplyFilter) {
+        if (this.sortState && reapplySort) {
+          this.dataSource.updateFilterRulesForSorted(this.dataSource.dataConfig?.filterRules);
+          sortRecords(this);
+        } else {
+          this.dataSource.updateFilterRules(this.dataSource.dataConfig?.filterRules);
+        }
+      } else if (this.sortState && reapplySort) {
+        sortRecords(this);
+      }
+
+      const traverseColumns = (columns: ColumnsDefine) => {
+        for (let i = 0; i < (columns?.length ?? 0); i++) {
+          const column: any = columns[i];
+          const aggregators = column?.vtable_aggregator;
+          if (aggregators) {
+            if (Array.isArray(aggregators)) {
+              for (let j = 0; j < aggregators.length; j++) {
+                aggregators[j]?.recalculate?.();
+              }
+            } else {
+              aggregators?.recalculate?.();
             }
-          } else {
-            aggregators?.recalculate?.();
+          }
+          if (column?.columns) {
+            traverseColumns(column.columns);
           }
         }
-        if (column?.columns) {
-          traverseColumns(column.columns);
-        }
-      }
-    };
-    traverseColumns(this.internalProps.columns);
+      };
+      traverseColumns(this.internalProps.columns);
 
-    this.refreshRowColCount();
-    this.internalProps.layoutMap.clearCellRangeMap();
-    this.internalProps.useOneRowHeightFillAll = false;
-    this.stateManager.initCheckedState(this.records);
-    this.scenegraph.createSceneGraph(!clearRowHeightCache);
-    this.internalProps.emptyTip?.resetVisible();
-    this.resize();
+      this.refreshRowColCount();
+      this.internalProps.layoutMap.clearCellRangeMap();
+      this.internalProps.useOneRowHeightFillAll = false;
+      this.stateManager.initCheckedState(this.records);
+      this.scenegraph.createSceneGraph(!clearRowHeightCache);
+      this.internalProps.emptyTip?.resetVisible();
+      this.resize();
+      if ((!hasSort || reapplySort) && (!hasFilterOrGroup || reapplyFilter)) {
+        // 仅在刷新成功后消费进入本次刷新的变更；回调中的新写入仍留给下一轮。
+        this._consumeSourceViewMutation(mutation);
+      }
+      return hasPendingSourceChange && mayReorder;
+    }, hasPendingSourceChange && mayReorder);
   }
   /**
    * 添加数据 单条数据
@@ -2212,6 +2301,9 @@ export class ListTable extends BaseTable implements ListTableAPI {
       this.internalProps.customMergeCell = getCustomMergeCellFunc(this.options.customMergeCell);
     }
     const success = listTableAddRecord(record, recordIndex, this);
+    if (success) {
+      this.invalidateCellTextHighlights();
+    }
     adjustHeightResizedRowMapWithAddRecordIndex(this as ListTable, recordIndex as number, [record]);
     this.internalProps.emptyTip?.resetVisible();
     if (success && Array.isArray(this.options.customMergeCell)) {
@@ -2293,6 +2385,9 @@ export class ListTable extends BaseTable implements ListTableAPI {
       this.internalProps.customMergeCell = getCustomMergeCellFunc(this.options.customMergeCell);
     }
     const success = listTableAddRecords(records, recordIndex, this);
+    if (success) {
+      this.invalidateCellTextHighlights();
+    }
     //_heightResizedRowMap修正，里面的行号需要修正，保证添加数据后 其他行号做对应调整
     if (typeof recordIndex === 'number') {
       adjustHeightResizedRowMapWithAddRecordIndex(this as ListTable, recordIndex as number, records);
@@ -2329,6 +2424,7 @@ export class ListTable extends BaseTable implements ListTableAPI {
    * @param recordIndexs 要删除数据的索引（显示在body中的索引，即要修改的是body部分的第几行数据）
    */
   deleteRecords(recordIndexs: number[] | number[][], triggerEvent = true) {
+    const hasChanges = recordIndexs?.some(index => this.hasMutableRecordIndex(index));
     // 背景：删除行后 options.customMergeCell 已更新，但场景树中旧合并范围的 cell 仍保留旧的 mergeStart/End。
     // 逻辑：保存删除前的合并范围，删除完成后用“旧范围 + 新范围”的并集刷新，确保退出合并的 cell 也被重算。
     const prevMergeRanges = Array.isArray(this.options.customMergeCell)
@@ -2398,6 +2494,9 @@ export class ListTable extends BaseTable implements ListTableAPI {
     }
 
     listTableDeleteRecords(recordIndexs, this);
+    if (hasChanges) {
+      this.invalidateCellTextHighlights();
+    }
     adjustHeightResizedRowMapWithDeleteRecordIndex(this as ListTable, recordIndexs as number[]);
     this.internalProps.emptyTip?.resetVisible();
     const rowIndexs = [];
@@ -2470,7 +2569,11 @@ export class ListTable extends BaseTable implements ListTableAPI {
    */
   updateRecords(records: any[], recordIndexs?: (number | number[])[], triggerEvent = true) {
     const updateRecordIndexs = recordIndexs ?? records?.map((_, index) => index) ?? [];
+    const hasChanges = updateRecordIndexs.some(index => this.hasMutableRecordIndex(index, true));
     listTableUpdateRecords(records, updateRecordIndexs, this);
+    if (hasChanges) {
+      this.invalidateCellTextHighlights();
+    }
 
     if (triggerEvent) {
       this.fireListeners(TABLE_EVENT_TYPE.UPDATE_RECORD, {
@@ -2479,6 +2582,37 @@ export class ListTable extends BaseTable implements ListTableAPI {
         updateCount: records.length
       });
     }
+  }
+
+  /** 只检查操作目标，避免为增量变更扫描全表；树路径不受展开、排序或分页影响。 */
+  private hasMutableRecordIndex(recordIndex: number | number[], updating = false): boolean {
+    const path = Array.isArray(recordIndex) ? recordIndex : [recordIndex];
+    if (!path.length) {
+      return false;
+    }
+    let records = this.dataSource.records;
+    let record: any;
+    const grouped = !!(this.internalProps as ListTableProtected).groupBy;
+    for (let depth = 0; depth < path.length; depth++) {
+      const index = path[depth];
+      if (!Number.isInteger(index) || index < 0 || !Array.isArray(records)) {
+        return false;
+      }
+      // 树更新沿用底层 splice 的末级追加语义，不能把实际写入误判为空操作。
+      if (updating && !grouped && Array.isArray(recordIndex) && depth === path.length - 1 && depth > 0) {
+        return true;
+      }
+      if (index >= records.length) {
+        return false;
+      }
+      record = records[index];
+      records =
+        grouped || ((this.dataSource as CachedDataSource).rowHierarchyType === 'tree' && depth < path.length - 2)
+          ? record?.filteredChildren ?? record?.children
+          : record?.children;
+    }
+    // 分组标题是派生节点，底层增量接口只会修改实际数据叶子。
+    return !(grouped && record?.children?.length);
   }
 
   _hasCustomRenderOrLayout() {

@@ -1823,17 +1823,19 @@ export class DataSource extends EventTarget implements DataSourceAPI {
     return true;
   }
   // 拖拽调整数据位置 目前对排序过的数据不过处理，因为自动排序和手动排序融合问题目前没有找到好的解决方式
-  changeOrder(sourceIndex: number, targetIndex: number) {
+  changeOrder(sourceIndex: number, targetIndex: number): boolean | void {
     if ((this, this.dataSourceObj?.changeOrder)) {
       this.dataSourceObj.changeOrder(sourceIndex, targetIndex);
-      return;
+      // 自定义委托没有返回值契约，非同位委托执行后按重排处理。
+      return sourceIndex !== targetIndex;
     }
     if (this.lastSortStates?.some(state => state.order === 'asc' || state.order === 'desc')) {
       // const sourceIds = this._currentPagerIndexedData.splice(sourceIndex, 1);
       // sourceIds.unshift(targetIndex, 0);
       // Array.prototype.splice.apply(this._currentPagerIndexedData, sourceIds);
-      return;
+      return false;
     } else if (this.canChangeOrder(sourceIndex, targetIndex)) {
+      let changed = false;
       // if (this.treeDataHierarchyState?.size > 0) {
       if (this.hasHierarchyStateExpand) {
         let sourceIndexs = this.currentPagerIndexedData[sourceIndex];
@@ -1877,6 +1879,7 @@ export class DataSource extends EventTarget implements DataSourceAPI {
                 : parent.children.splice(sourceI, 1);
               sourceIds.unshift(targetI, 0);
               Array.prototype.splice.apply(parent.filteredChildren ?? parent.children, sourceIds);
+              changed = sourceI !== targetI;
             }
           } else {
             const sourceIds = this.records.splice(sourceI, 1);
@@ -1884,16 +1887,21 @@ export class DataSource extends EventTarget implements DataSourceAPI {
             // 把records变成一个适合splice的数组（包含splice前2个参数的数组） 以通过splice来插入到source数组
             sourceIds.unshift(targetI, 0);
             Array.prototype.splice.apply(this.records, sourceIds);
+            changed = sourceI !== targetI;
           }
         } else {
           this.exchangeRecordData(sourceIndex, targetIndex);
+          changed = sourceIndex !== targetIndex;
         }
         this.restoreTreeHierarchyState();
         this.updatePagerData();
       } else {
         this.exchangeRecordData(sourceIndex, targetIndex);
+        changed = sourceIndex !== targetIndex;
       }
+      return changed;
     }
+    return false;
   }
 
   /**

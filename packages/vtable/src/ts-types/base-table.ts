@@ -107,6 +107,20 @@ import type { CustomCellStylePlugin } from '../plugins/custom-cell-style';
 import type { IVTablePlugin } from '../plugins/interface';
 import type { FederatedPointerEvent, IApp, IStage } from '@src/vrender';
 
+/** 原生文本的局部高亮，区间使用原字符串的 UTF-16 下标。 */
+export interface CellTextHighlight {
+  ranges: [number, number][];
+  background: string;
+  color?: string;
+}
+
+export type CellTextHighlightProvider = (args: {
+  col: number;
+  row: number;
+  text: string;
+  table: BaseTableAPI;
+}) => CellTextHighlight | undefined;
+
 export interface IBaseTableProtected {
   element: HTMLElement;
   // scrollable: Scrollable;
@@ -784,6 +798,19 @@ export interface BaseTableAPI {
   globalDropDownMenu?: MenuListItem[] | ((args: { row: number; col: number; table: BaseTableAPI }) => MenuListItem[]);
   /** 设置的全局自定义渲染函数 */
   customRender?: ICustomRender;
+
+  /** 注册原生文本高亮提供者，返回仅移除本次注册的释放函数。 */
+  registerCellTextHighlight: (id: string, provider: CellTextHighlightProvider, onInvalidate?: () => void) => () => void;
+  invalidateCellTextHighlights: () => void;
+  invalidateCellTextHighlightView: () => void;
+  readonly cellTextHighlightRevision: number;
+  readonly cellTextHighlightViewRevision: number;
+  readonly cellTextHighlightRenderRevision: number;
+  readonly cellTextHighlightGeometryRevision: number;
+  readonly cellTextHighlightDataReady: boolean;
+  isCellTextHighlightVisible: (col: number, row: number) => boolean;
+  readonly hasCellTextHighlight: boolean;
+  getCellTextHighlight: (col: number, row: number, text: string) => CellTextHighlight | undefined;
 
   /** 表格数据管理对象 */
   dataSource: DataSourceAPI;
