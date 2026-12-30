@@ -53,6 +53,9 @@ export const isError = (v: any): boolean => isIt(v, 'error');
 export const isDocument = (v: any): boolean => isIt(v, 'document');
 export const isGlobal = (v: any): boolean => isIt(v, 'global');
 
+const UNSAFE_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const hasOwn = Object.prototype.hasOwnProperty;
+
 export function merge(target: any, ...sources: any[]): any {
   if (!sources.length) {
     return target || {};
@@ -61,8 +64,11 @@ export function merge(target: any, ...sources: any[]): any {
 
   if (isObject(target) && isObject(source)) {
     for (const key in source) {
+      if (UNSAFE_MERGE_KEYS.has(key)) {
+        continue;
+      }
       if (isObject(source[key])) {
-        if (!target[key]) {
+        if (!hasOwn.call(target, key) || !target[key]) {
           Object.assign(target, { [key]: {} });
         }
         if (!isObject(target[key])) {
@@ -85,8 +91,11 @@ export function ingoreNoneValueMerge(target: any, ...sources: any[]): any {
 
   if (isObject(target) && isObject(source)) {
     for (const key in source) {
+      if (UNSAFE_MERGE_KEYS.has(key)) {
+        continue;
+      }
       if (isObject(source[key])) {
-        if (!target[key]) {
+        if (!hasOwn.call(target, key) || !target[key]) {
           Object.assign(target, { [key]: {} });
         }
         if (!isObject(target[key])) {
