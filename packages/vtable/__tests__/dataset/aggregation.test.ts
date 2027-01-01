@@ -398,6 +398,51 @@ describe('Aggregation Tests', () => {
       expect(minAgg.value()).toBe(80);
     });
 
+    test('CustomAggregator recalculates cached values after an in-place edit', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.reduce((total, price) => total + price, 0),
+        formatFun: (value: number) => '$' + value
+      });
+      const row = { price: 10 };
+      agg.push(row);
+      agg.push({ price: 5 });
+      expect(agg.formatValue()).toBe('$15');
+
+      row.price = 0;
+      agg.recalculate();
+      expect(agg.value()).toBe(5);
+      expect(agg.formatValue()).toBe('$5');
+
+      row.price = 20;
+      agg.recalculate();
+      expect(agg.value()).toBe(25);
+    });
+
+    test('CustomAggregator preserves values when records are not retained', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.reduce((total, price) => total + price, 0)
+      });
+      agg.isRecord = false;
+      agg.push({ price: 10 });
+      agg.recalculate();
+      expect(agg.value()).toBe(10);
+    });
+
+    test('CustomAggregator keeps edited child totals when aggregating a hierarchy', () => {
+      const { main, child1 } = createAggregatorInstances().customAgg;
+      main.recalculateFromChildren = true;
+      child1.push({ price: 10 });
+      main.push(child1);
+      child1.changedValue = 50;
+      main.recalculate();
+      expect(main.values).toEqual([50]);
+      expect(main.value()).toBeCloseTo(55);
+    });
+
     test('CustomAggregator should use custom function', () => {
       const customAgg = new CustomAggregator({
         key: 'test_custom',

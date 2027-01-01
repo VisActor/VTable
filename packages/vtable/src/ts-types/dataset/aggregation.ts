@@ -321,10 +321,12 @@ export class CustomAggregator extends Aggregator {
           this.records.push(...records);
         }
       });
+    } else if (this.isRecord && !this.children?.length && this.field) {
+      // Cell edits mutate the retained rows without going through updateRecord.
+      this.values = this.records.map(record => record[this.field]);
     }
     this.fieldValue = undefined;
     this._formatedValue = undefined;
-    // do nothing
   }
 }
 /** 透视表计算字段逻辑使用 */
