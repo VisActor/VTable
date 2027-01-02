@@ -469,6 +469,27 @@ describe('Aggregation Tests', () => {
       expect(agg.values).toEqual([10, 40, 30]);
     });
 
+    test('CustomAggregator isolates edits made through the reducer array argument', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) =>
+          values.reduce((sum, value, index, source) => {
+            expect(source).toBe(values);
+            source[index] = 0;
+            return sum + value;
+          }, 0)
+      });
+      const edited = { price: 5 };
+      agg.push({ price: 10 });
+      agg.push(edited);
+      expect(agg.value()).toBe(15);
+      edited.price = 7;
+      agg.recalculate(new Map([[1, edited]]));
+      expect(agg.value()).toBe(17);
+      expect(agg.values).toEqual([10, 7]);
+    });
+
     test('CustomAggregator does not copy every value for a length callback', () => {
       const agg = new CustomAggregator({
         key: 'count',

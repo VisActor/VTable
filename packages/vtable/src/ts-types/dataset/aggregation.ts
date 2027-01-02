@@ -311,6 +311,28 @@ export class CustomAggregator extends Aggregator {
       return array.slice();
     }
     return new Proxy(array, {
+      get(target, property, receiver) {
+        const method = Reflect.get(target, property, receiver);
+        // Traverse the plain array natively, but keep writes via the callback's array argument isolated.
+        if (property === 'reduce' || property === 'reduceRight') {
+          return (fn: Function, ...initial: any[]) =>
+            method.call(target, (acc: any, value: any, i: number) => fn(acc, value, i, receiver), ...initial);
+        }
+        if (
+          property === 'map' ||
+          property === 'filter' ||
+          property === 'forEach' ||
+          property === 'every' ||
+          property === 'some'
+        ) {
+          return (fn: Function, thisArg?: any) =>
+            method.call(target, (value: any, i: number) => fn.call(thisArg, value, i, receiver));
+        }
+        if (property === Symbol.iterator || property === 'values' || property === 'entries') {
+          return method.bind(target);
+        }
+        return method;
+      },
       defineProperty(target, property, descriptor) {
         detach();
         return Reflect.defineProperty(target, property, descriptor);
