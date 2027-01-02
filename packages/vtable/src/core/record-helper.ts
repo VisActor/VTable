@@ -1,11 +1,13 @@
 /* eslint-disable max-depth */
 import type { ListTable } from '../ListTable';
 import type { CachedDataSource } from '../data';
+import { getValueFromDeepArray } from '../data/DataSource';
 import { computeColWidth } from '../scenegraph/layout/compute-col-width';
 import { computeRowHeight } from '../scenegraph/layout/compute-row-height';
 import { isPromise } from '../tools/helper';
 import { defaultOrderFn } from '../tools/util';
 import type { CellRange, ListTableProtected, SortState } from '../ts-types';
+import { type Aggregator, CustomAggregator } from '../ts-types/dataset/aggregation';
 import { TABLE_EVENT_TYPE } from './TABLE_EVENT_TYPE';
 import { isNumber } from '@visactor/vutils';
 import { getCustomMergeCellFunc } from './utils/get-custom-merge-cell-func';
@@ -78,6 +80,34 @@ function areTargetCellSnapshotsCurrent(table: ListTable, snapshots: ChangeCellTa
   return true;
 }
 
+function addEditedRecord(
+  edits: Map<number, any>,
+  table: ListTable,
+  index: number | number[] | undefined,
+  showIndex: number
+) {
+  const { records, dataConfig } = table.dataSource;
+  const groupDepth = dataConfig?.groupByRules?.length;
+  if (Array.isArray(index) && groupDepth && records) {
+    // Groups are synthetic. Each visible row can point to a different retained source record.
+    const record = getValueFromDeepArray(records, index.slice(0, groupDepth + 1));
+    return record ? edits.set(showIndex, record) : undefined;
+  }
+  // For a regular tree, processRecords aggregates the roots, including computed fields on a parent.
+  const root = Array.isArray(index) ? index[0] : index;
+  return typeof root === 'number' && records?.[root] ? edits.set(root, records[root]) : undefined;
+}
+
+function recalculateAggregators(aggregators: Aggregator | Aggregator[], edits?: ReadonlyMap<number, any>) {
+  for (const aggregator of Array.isArray(aggregators) ? aggregators : [aggregators]) {
+    if (edits && aggregator instanceof CustomAggregator) {
+      aggregator.recalculate(edits);
+    } else {
+      aggregator.recalculate();
+    }
+  }
+}
+
 /**
  * 更改单元格数据 会触发change_cell_value事件
  * @param col
@@ -123,13 +153,7 @@ export function listTableChangeCellValue(
     //改变单元格的值后 聚合值做重新计算
     const aggregators = table.internalProps.layoutMap.getAggregatorsByCell(col, row);
     if (aggregators) {
-      if (Array.isArray(aggregators)) {
-        for (let i = 0; i < aggregators?.length; i++) {
-          aggregators[i].recalculate();
-        }
-      } else {
-        aggregators.recalculate();
-      }
+      recalculateAggregators(aggregators, addEditedRecord(new Map(), table, recordIndex, recordShowIndex));
       const aggregatorCells = table.internalProps.layoutMap.getAggregatorCellAddress(
         range.start.col,
         range.start.row,
@@ -215,6 +239,10 @@ export async function listTableChangeCellValues(
   shouldCancel?: () => boolean
 ): Promise<boolean[][]> {
   const changedCellResults: boolean[][] = [];
+  // Collect each row once, even when a paste spans several columns or events are disabled.
+  let edits = table.dataSource.fieldAggregators?.some(agg => agg instanceof CustomAggregator)
+    ? new Map<number, any>()
+    : undefined;
   let pasteColEnd = startCol;
   let pasteRowEnd = startRow;
   // const rowCount = values.length;
@@ -367,6 +395,9 @@ export async function listTableChangeCellValues(
           if (isPromise(changeResult)) {
             await changeResult;
           }
+          if (edits) {
+            edits = addEditedRecord(edits, table, recordIndex, recordShowIndex);
+          }
         }
         const changedValue = table.getCellOriginValue(startCol + j, startRow + i);
         if (oldValue !== changedValue && triggerEvent) {
@@ -405,9 +436,7 @@ export async function listTableChangeCellValues(
   );
 
   if (aggregators) {
-    for (let i = 0; i < aggregators?.length; i++) {
-      aggregators[i].recalculate();
-    }
+    recalculateAggregators(aggregators, edits);
 
     if (cellUpdateType === 'normal') {
       const aggregatorCells = table.internalProps.layoutMap.getAggregatorCellAddress(

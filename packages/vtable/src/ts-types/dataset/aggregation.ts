@@ -217,6 +217,7 @@ export class CustomAggregator extends Aggregator {
   aggregationFun?: Function;
   values: (string | number)[] = [];
   fieldValue?: any;
+  private recordIndices?: Map<any, number>;
   constructor(config: { key: string; field: string; formatFun?: any; isRecord?: boolean; aggregationFun?: Function }) {
     super(config);
     this.aggregationFun = config.aggregationFun;
@@ -240,6 +241,7 @@ export class CustomAggregator extends Aggregator {
         if (record.isAggregator) {
           this.records.push(...record.records);
         } else {
+          this.recordIndices?.set(record, this.records.length);
           this.records.push(record);
         }
       }
@@ -255,6 +257,7 @@ export class CustomAggregator extends Aggregator {
   }
   updateRecord(oldRecord: any, newRecord: any): void {
     if (oldRecord && newRecord) {
+      this.recordIndices = undefined;
       if (this.isRecord && this.records) {
         this.records = this.records.map(item => {
           if (item === oldRecord) {
@@ -279,6 +282,7 @@ export class CustomAggregator extends Aggregator {
   }
   deleteRecord(record: any): void {
     if (record) {
+      this.recordIndices = undefined;
       if (this.isRecord && this.records) {
         this.records = this.records.filter(item => item !== record);
       }
@@ -291,19 +295,80 @@ export class CustomAggregator extends Aggregator {
     }
     this.clearCacheValue();
   }
+  private callbackArray(key: 'values' | 'records') {
+    const array = this[key];
+    if (!this.isRecord || this.children?.length || !this.field) {
+      return array;
+    }
+    // Keep row positions aligned if a callback sorts or otherwise edits its input.
+    // A read-only callback (e.g. values => values.length) never copies the column.
+    const detach = () => {
+      if (this[key] === array) {
+        this[key] = array.slice();
+      }
+    };
+    if (typeof Proxy === 'undefined') {
+      return array.slice();
+    }
+    return new Proxy(array, {
+      get(target, property, receiver) {
+        const method = Reflect.get(target, property, receiver);
+        // Traverse the plain array natively, but keep writes via the callback's array argument isolated.
+        if (property === 'reduce' || property === 'reduceRight') {
+          return (fn: Function, ...initial: any[]) =>
+            method.call(target, (acc: any, value: any, i: number) => fn(acc, value, i, receiver), ...initial);
+        }
+        if (
+          property === 'map' ||
+          property === 'filter' ||
+          property === 'forEach' ||
+          property === 'every' ||
+          property === 'some'
+        ) {
+          return (fn: Function, thisArg?: any) =>
+            method.call(target, (value: any, i: number) => fn.call(thisArg, value, i, receiver));
+        }
+        if (property === Symbol.iterator || property === 'values' || property === 'entries') {
+          return method.bind(target);
+        }
+        return method;
+      },
+      defineProperty(target, property, descriptor) {
+        detach();
+        return Reflect.defineProperty(target, property, descriptor);
+      },
+      deleteProperty(target, property) {
+        detach();
+        return Reflect.deleteProperty(target, property);
+      }
+    });
+  }
   value() {
     if (!this.fieldValue) {
-      this.fieldValue = this.aggregationFun?.(this.values, this.records, this.field);
+      this.fieldValue = this.aggregationFun?.(this.callbackArray('values'), this.callbackArray('records'), this.field);
     }
     return this.changedValue ?? this.fieldValue;
   }
   reset() {
+    this.recordIndices = undefined;
+    this.values = [];
     this.records = [];
     this.children = [];
     this.changedValue = undefined;
     this.fieldValue = undefined;
   }
-  recalculate() {
+  private retainedIndex(record: any, index: number) {
+    if (this.records[index] === record) {
+      return index;
+    }
+    // Only build an index if filtering or insertion changed the order of the retained rows.
+    if (!this.recordIndices) {
+      this.recordIndices = new Map();
+      this.records.forEach((row, i) => this.recordIndices.set(row, i));
+    }
+    return this.recordIndices.get(record);
+  }
+  recalculate(edits?: ReadonlyMap<number, any>) {
     if (this.recalculateFromChildren && this.children?.length && this.field) {
       this.values = [];
       this.records = [];
@@ -321,10 +386,23 @@ export class CustomAggregator extends Aggregator {
           this.records.push(...records);
         }
       });
+    } else if (this.isRecord && !this.children?.length && this.field) {
+      if (edits && this.values.length === this.records.length) {
+        edits.forEach((record, index) => {
+          const retained = this.retainedIndex(record, index);
+          if (retained !== undefined) {
+            this.values[retained] = record[this.field];
+          }
+        });
+      } else {
+        this.values.length = this.records.length;
+        for (let i = 0; i < this.records.length; i++) {
+          this.values[i] = this.records[i][this.field];
+        }
+      }
     }
     this.fieldValue = undefined;
     this._formatedValue = undefined;
-    // do nothing
   }
 }
 /** 透视表计算字段逻辑使用 */

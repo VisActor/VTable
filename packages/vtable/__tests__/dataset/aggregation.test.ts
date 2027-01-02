@@ -1,3 +1,4 @@
+import { DataSource } from '../../src/data/DataSource';
 import {
   Aggregator,
   RecordAggregator,
@@ -396,6 +397,203 @@ describe('Aggregation Tests', () => {
       const minAgg = new MinAggregator({ key: 'test_min', field: 'price' });
       testData.forEach(record => minAgg.push(record));
       expect(minAgg.value()).toBe(80);
+    });
+
+    test('CustomAggregator recalculates cached values after an in-place edit', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.reduce((total, price) => total + price, 0),
+        formatFun: (value: number) => '$' + value
+      });
+      const row = { price: 10 };
+      agg.push(row);
+      agg.push({ price: 5 });
+      expect(agg.formatValue()).toBe('$15');
+
+      row.price = 0;
+      agg.recalculate();
+      expect(agg.value()).toBe(5);
+      expect(agg.formatValue()).toBe('$5');
+
+      row.price = 20;
+      agg.recalculate();
+      expect(agg.value()).toBe(25);
+    });
+
+    test('CustomAggregator reads only the edited row and reuses the values array', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.reduce((sum, value) => sum + value, 0),
+        formatFun: (value: number) => '$' + value
+      });
+      const readPrice = jest.fn(() => 10);
+      const edited = { price: 5 };
+      agg.push({
+        get price() {
+          return readPrice();
+        }
+      });
+      agg.push(edited);
+      const values = agg.values;
+      expect(agg.formatValue()).toBe('$15');
+      readPrice.mockClear();
+
+      edited.price = 0;
+      agg.recalculate(new Map([[1, edited]]));
+      expect(agg.formatValue()).toBe('$10');
+      edited.price = 12;
+      agg.recalculate(new Map([[1, edited]]));
+      expect(agg.formatValue()).toBe('$22');
+      expect(readPrice).not.toHaveBeenCalled();
+      expect(agg.values).toBe(values);
+    });
+
+    test('CustomAggregator keeps row order when a median callback sorts values in place', () => {
+      const agg = new CustomAggregator({
+        key: 'median',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.sort((a, b) => a - b)[1]
+      });
+      const rows = [{ price: 10 }, { price: 5 }, { price: 30 }];
+      rows.forEach(row => agg.push(row));
+      expect(agg.value()).toBe(10);
+
+      const edits = new Map([[1, rows[1]]]);
+      agg.recalculate(edits);
+      expect(agg.value()).toBe(10);
+      rows[1].price = 40;
+      agg.recalculate(edits);
+      expect(agg.value()).toBe(30);
+      expect(agg.values).toEqual([10, 40, 30]);
+    });
+
+    test('CustomAggregator isolates edits made through the reducer array argument', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) =>
+          values.reduce((sum, value, index, source) => {
+            expect(source).toBe(values);
+            source[index] = 0;
+            return sum + value;
+          }, 0)
+      });
+      const edited = { price: 5 };
+      agg.push({ price: 10 });
+      agg.push(edited);
+      expect(agg.value()).toBe(15);
+      edited.price = 7;
+      agg.recalculate(new Map([[1, edited]]));
+      expect(agg.value()).toBe(17);
+      expect(agg.values).toEqual([10, 7]);
+    });
+
+    test('CustomAggregator does not copy every value for a length callback', () => {
+      const agg = new CustomAggregator({
+        key: 'count',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.length
+      });
+      const edited = { price: 5 };
+      agg.push({ price: 10 });
+      agg.push(edited);
+      const read = jest.fn(() => 10);
+      Object.defineProperty(agg.values, 0, { get: read });
+      edited.price = 3;
+      agg.recalculate(new Map([[1, edited]]));
+      expect(agg.value()).toBe(2);
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    test('CustomAggregator handles a shifted record index and a subsequent batch edit', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.reduce((sum, value) => sum + value, 0)
+      });
+      const first = { price: 10 };
+      const inserted = { price: 5 };
+      agg.push(first);
+      agg.push(inserted);
+      const values = agg.values;
+      // Inserting at the start of the data source still appends to the aggregator.
+      inserted.price = 2;
+      agg.recalculate(new Map([[0, inserted]]));
+      expect(agg.values).toBe(values);
+      expect(agg.values).toEqual([10, 2]);
+      expect(agg.value()).toBe(12);
+
+      first.price = 3;
+      inserted.price = 4;
+      agg.recalculate();
+      expect(agg.value()).toBe(7);
+    });
+
+    test('CustomAggregator refreshes only edited rows after filtering and reordering', () => {
+      const readPrice = jest.fn(() => 5);
+      const untouched = {
+        get price() {
+          return readPrice();
+        }
+      };
+      const records = [{ price: 10 }, { price: 90, hidden: true }, untouched, { price: 20 }];
+      const aggregation = {
+        aggregationType: AggregationType.CUSTOM as const,
+        aggregationFun: (values: number[]) => values.reduce((sum, value) => sum + value, 0)
+      };
+      const source = new DataSource({ records }, { addRecordRule: 'Object' }, undefined, [
+        { field: 'price', aggregation }
+      ]);
+      source.updateFilterRules([{ filterFunc: row => !row.hidden }], rows => rows.reverse());
+      const agg = source.fieldAggregators[0] as CustomAggregator;
+      const values = agg.values;
+      expect(agg.value()).toBe(35);
+      readPrice.mockClear();
+
+      source.changeFieldValue(7, 0, 'price');
+      source.changeFieldValue(0, 2, 'price');
+      agg.recalculate(
+        new Map([
+          [0, source.records[0]],
+          [2, source.records[2]]
+        ])
+      );
+      expect(agg.values).toBe(values);
+      expect(agg.values).toEqual([0, 5, 7]);
+      expect(agg.value()).toBe(12);
+      expect(readPrice).not.toHaveBeenCalled();
+
+      agg.deleteRecord(records[0]);
+      source.changeFieldValue(9, 0, 'price');
+      agg.recalculate(new Map([[0, source.records[0]]]));
+      expect(agg.values).toEqual([5, 9]);
+      expect(agg.value()).toBe(14);
+      source.release();
+    });
+
+    test('CustomAggregator preserves values when records are not retained', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.reduce((total, price) => total + price, 0)
+      });
+      agg.isRecord = false;
+      agg.push({ price: 10 });
+      agg.recalculate();
+      expect(agg.value()).toBe(10);
+    });
+
+    test('CustomAggregator keeps edited child totals when aggregating a hierarchy', () => {
+      const { main, child1 } = createAggregatorInstances().customAgg;
+      main.recalculateFromChildren = true;
+      child1.push({ price: 10 });
+      main.push(child1);
+      child1.changedValue = 50;
+      main.recalculate();
+      expect(main.values).toEqual([50]);
+      expect(main.value()).toBeCloseTo(55);
     });
 
     test('CustomAggregator should use custom function', () => {
