@@ -1,6 +1,7 @@
 /* eslint-disable max-depth */
 import type { ListTable } from '../ListTable';
 import type { CachedDataSource } from '../data';
+import { getValueFromDeepArray } from '../data/DataSource';
 import { computeColWidth } from '../scenegraph/layout/compute-col-width';
 import { computeRowHeight } from '../scenegraph/layout/compute-row-height';
 import { isPromise } from '../tools/helper';
@@ -79,15 +80,22 @@ function areTargetCellSnapshotsCurrent(table: ListTable, snapshots: ChangeCellTa
   return true;
 }
 
-function addEditedRecord(edits: Map<number, any>, table: ListTable, index: number | number[] | undefined) {
-  if (typeof index === 'number') {
-    const record = table.dataSource.records?.[index];
-    if (record) {
-      return edits.set(index, record);
-    }
+function addEditedRecord(
+  edits: Map<number, any>,
+  table: ListTable,
+  index: number | number[] | undefined,
+  showIndex: number
+) {
+  const { records, dataConfig } = table.dataSource;
+  const groupDepth = dataConfig?.groupByRules?.length;
+  if (Array.isArray(index) && groupDepth && records) {
+    // Groups are synthetic. Each visible row can point to a different retained source record.
+    const record = getValueFromDeepArray(records, index.slice(0, groupDepth + 1));
+    return record ? edits.set(showIndex, record) : undefined;
   }
-  // A tree path or an unavailable record requires a full refresh.
-  return undefined;
+  // For a regular tree, processRecords aggregates the roots, including computed fields on a parent.
+  const root = Array.isArray(index) ? index[0] : index;
+  return typeof root === 'number' && records?.[root] ? edits.set(root, records[root]) : undefined;
 }
 
 function recalculateAggregators(aggregators: Aggregator | Aggregator[], edits?: ReadonlyMap<number, any>) {
@@ -145,7 +153,7 @@ export function listTableChangeCellValue(
     //改变单元格的值后 聚合值做重新计算
     const aggregators = table.internalProps.layoutMap.getAggregatorsByCell(col, row);
     if (aggregators) {
-      recalculateAggregators(aggregators, addEditedRecord(new Map(), table, recordIndex));
+      recalculateAggregators(aggregators, addEditedRecord(new Map(), table, recordIndex, recordShowIndex));
       const aggregatorCells = table.internalProps.layoutMap.getAggregatorCellAddress(
         range.start.col,
         range.start.row,
@@ -388,7 +396,7 @@ export async function listTableChangeCellValues(
             await changeResult;
           }
           if (edits) {
-            edits = addEditedRecord(edits, table, recordIndex);
+            edits = addEditedRecord(edits, table, recordIndex, recordShowIndex);
           }
         }
         const changedValue = table.getCellOriginValue(startCol + j, startRow + i);

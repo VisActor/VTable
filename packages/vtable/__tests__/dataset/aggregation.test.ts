@@ -450,6 +450,42 @@ describe('Aggregation Tests', () => {
       expect(agg.values).toBe(values);
     });
 
+    test('CustomAggregator keeps row order when a median callback sorts values in place', () => {
+      const agg = new CustomAggregator({
+        key: 'median',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.sort((a, b) => a - b)[1]
+      });
+      const rows = [{ price: 10 }, { price: 5 }, { price: 30 }];
+      rows.forEach(row => agg.push(row));
+      expect(agg.value()).toBe(10);
+
+      const edits = new Map([[1, rows[1]]]);
+      agg.recalculate(edits);
+      expect(agg.value()).toBe(10);
+      rows[1].price = 40;
+      agg.recalculate(edits);
+      expect(agg.value()).toBe(30);
+      expect(agg.values).toEqual([10, 40, 30]);
+    });
+
+    test('CustomAggregator does not copy every value for a length callback', () => {
+      const agg = new CustomAggregator({
+        key: 'count',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.length
+      });
+      const edited = { price: 5 };
+      agg.push({ price: 10 });
+      agg.push(edited);
+      const read = jest.fn(() => 10);
+      Object.defineProperty(agg.values, 0, { get: read });
+      edited.price = 3;
+      agg.recalculate(new Map([[1, edited]]));
+      expect(agg.value()).toBe(2);
+      expect(read).not.toHaveBeenCalled();
+    });
+
     test('CustomAggregator handles a shifted record index and a subsequent batch edit', () => {
       const agg = new CustomAggregator({
         key: 'total',

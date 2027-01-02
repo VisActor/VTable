@@ -295,9 +295,35 @@ export class CustomAggregator extends Aggregator {
     }
     this.clearCacheValue();
   }
+  private callbackArray(key: 'values' | 'records') {
+    const array = this[key];
+    if (!this.isRecord || this.children?.length || !this.field) {
+      return array;
+    }
+    // Keep row positions aligned if a callback sorts or otherwise edits its input.
+    // A read-only callback (e.g. values => values.length) never copies the column.
+    const detach = () => {
+      if (this[key] === array) {
+        this[key] = array.slice();
+      }
+    };
+    if (typeof Proxy === 'undefined') {
+      return array.slice();
+    }
+    return new Proxy(array, {
+      defineProperty(target, property, descriptor) {
+        detach();
+        return Reflect.defineProperty(target, property, descriptor);
+      },
+      deleteProperty(target, property) {
+        detach();
+        return Reflect.deleteProperty(target, property);
+      }
+    });
+  }
   value() {
     if (!this.fieldValue) {
-      this.fieldValue = this.aggregationFun?.(this.values, this.records, this.field);
+      this.fieldValue = this.aggregationFun?.(this.callbackArray('values'), this.callbackArray('records'), this.field);
     }
     return this.changedValue ?? this.fieldValue;
   }
