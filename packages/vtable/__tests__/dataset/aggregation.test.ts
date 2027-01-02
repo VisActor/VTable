@@ -420,6 +420,59 @@ describe('Aggregation Tests', () => {
       expect(agg.value()).toBe(25);
     });
 
+    test('CustomAggregator reads only the edited row and reuses the values array', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.reduce((sum, value) => sum + value, 0),
+        formatFun: (value: number) => '$' + value
+      });
+      const readPrice = jest.fn(() => 10);
+      const edited = { price: 5 };
+      agg.push({
+        get price() {
+          return readPrice();
+        }
+      });
+      agg.push(edited);
+      const values = agg.values;
+      expect(agg.formatValue()).toBe('$15');
+      readPrice.mockClear();
+
+      edited.price = 0;
+      agg.recalculate(1, edited);
+      expect(agg.formatValue()).toBe('$10');
+      edited.price = 12;
+      agg.recalculate(1, edited);
+      expect(agg.formatValue()).toBe('$22');
+      expect(readPrice).not.toHaveBeenCalled();
+      expect(agg.values).toBe(values);
+    });
+
+    test('CustomAggregator handles a shifted record index and a subsequent batch edit', () => {
+      const agg = new CustomAggregator({
+        key: 'total',
+        field: 'price',
+        aggregationFun: (values: number[]) => values.reduce((sum, value) => sum + value, 0)
+      });
+      const first = { price: 10 };
+      const inserted = { price: 5 };
+      agg.push(first);
+      agg.push(inserted);
+      const values = agg.values;
+      // Inserting at the start of the data source still appends to the aggregator.
+      inserted.price = 2;
+      agg.recalculate(0, inserted);
+      expect(agg.values).toBe(values);
+      expect(agg.values).toEqual([10, 2]);
+      expect(agg.value()).toBe(12);
+
+      first.price = 3;
+      inserted.price = 4;
+      agg.recalculate();
+      expect(agg.value()).toBe(7);
+    });
+
     test('CustomAggregator preserves values when records are not retained', () => {
       const agg = new CustomAggregator({
         key: 'total',

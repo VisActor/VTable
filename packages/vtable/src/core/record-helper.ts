@@ -6,6 +6,7 @@ import { computeRowHeight } from '../scenegraph/layout/compute-row-height';
 import { isPromise } from '../tools/helper';
 import { defaultOrderFn } from '../tools/util';
 import type { CellRange, ListTableProtected, SortState } from '../ts-types';
+import { type Aggregator, CustomAggregator } from '../ts-types/dataset/aggregation';
 import { TABLE_EVENT_TYPE } from './TABLE_EVENT_TYPE';
 import { isNumber } from '@visactor/vutils';
 import { getCustomMergeCellFunc } from './utils/get-custom-merge-cell-func';
@@ -78,6 +79,18 @@ function areTargetCellSnapshotsCurrent(table: ListTable, snapshots: ChangeCellTa
   return true;
 }
 
+type EditedRecord = { index: number; record: any };
+
+function recalculateAggregators(aggregators: Aggregator | Aggregator[], edit?: EditedRecord) {
+  for (const aggregator of Array.isArray(aggregators) ? aggregators : [aggregators]) {
+    if (edit && aggregator instanceof CustomAggregator) {
+      aggregator.recalculate(edit.index, edit.record);
+    } else {
+      aggregator.recalculate();
+    }
+  }
+}
+
 /**
  * 更改单元格数据 会触发change_cell_value事件
  * @param col
@@ -123,13 +136,11 @@ export function listTableChangeCellValue(
     //改变单元格的值后 聚合值做重新计算
     const aggregators = table.internalProps.layoutMap.getAggregatorsByCell(col, row);
     if (aggregators) {
-      if (Array.isArray(aggregators)) {
-        for (let i = 0; i < aggregators?.length; i++) {
-          aggregators[i].recalculate();
-        }
-      } else {
-        aggregators.recalculate();
-      }
+      const edit =
+        typeof recordIndex === 'number'
+          ? { index: recordIndex, record: table.dataSource.records?.[recordIndex] }
+          : undefined;
+      recalculateAggregators(aggregators, edit);
       const aggregatorCells = table.internalProps.layoutMap.getAggregatorCellAddress(
         range.start.col,
         range.start.row,
@@ -215,6 +226,7 @@ export async function listTableChangeCellValues(
   shouldCancel?: () => boolean
 ): Promise<boolean[][]> {
   const changedCellResults: boolean[][] = [];
+  let singleEdit: EditedRecord | undefined;
   let pasteColEnd = startCol;
   let pasteRowEnd = startRow;
   // const rowCount = values.length;
@@ -367,6 +379,10 @@ export async function listTableChangeCellValues(
           if (isPromise(changeResult)) {
             await changeResult;
           }
+          // The editor also submits a single cell as a 1x1 range.
+          if (values.length === 1 && rowValues.length === 1 && typeof recordIndex === 'number') {
+            singleEdit = { index: recordIndex, record: table.dataSource.records?.[recordIndex] };
+          }
         }
         const changedValue = table.getCellOriginValue(startCol + j, startRow + i);
         if (oldValue !== changedValue && triggerEvent) {
@@ -405,9 +421,7 @@ export async function listTableChangeCellValues(
   );
 
   if (aggregators) {
-    for (let i = 0; i < aggregators?.length; i++) {
-      aggregators[i].recalculate();
-    }
+    recalculateAggregators(aggregators, singleEdit);
 
     if (cellUpdateType === 'normal') {
       const aggregatorCells = table.internalProps.layoutMap.getAggregatorCellAddress(

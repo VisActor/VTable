@@ -303,7 +303,7 @@ export class CustomAggregator extends Aggregator {
     this.changedValue = undefined;
     this.fieldValue = undefined;
   }
-  recalculate() {
+  recalculate(recordIndex?: number, editedRecord?: any) {
     if (this.recalculateFromChildren && this.children?.length && this.field) {
       this.values = [];
       this.records = [];
@@ -322,8 +322,16 @@ export class CustomAggregator extends Aggregator {
         }
       });
     } else if (this.isRecord && !this.children?.length && this.field) {
-      // Cell edits mutate the retained rows without going through updateRecord.
-      this.values = this.records.map(record => record[this.field]);
+      // Inserts and skipped rows can leave the retained records in a different order.
+      let index = -1;
+      if (editedRecord && typeof recordIndex === 'number') {
+        index = this.records[recordIndex] === editedRecord ? recordIndex : this.records.indexOf(editedRecord);
+      }
+      if (index >= 0 && this.values.length === this.records.length) {
+        this.values[index] = editedRecord[this.field];
+      } else {
+        this.values = this.records.map(record => record[this.field]);
+      }
     }
     this.fieldValue = undefined;
     this._formatedValue = undefined;
