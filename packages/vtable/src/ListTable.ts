@@ -17,6 +17,7 @@ import type {
   SortState
 } from './ts-types';
 import { HierarchyState } from './ts-types';
+import { type Aggregator, CustomAggregator } from './ts-types/dataset/aggregation';
 import { SimpleHeaderLayoutMap } from './layout';
 import { arrayEqual, isArray, isValid } from '@visactor/vutils';
 import {
@@ -2120,6 +2121,7 @@ export class ListTable extends BaseTable implements ListTableAPI {
       (this.dataSource as any).sortedIndexMap?.clear?.();
     }
 
+    const previousAggregators = this.dataSource.fieldAggregators;
     if (reapplyFilter) {
       if (this.sortState && reapplySort) {
         this.dataSource.updateFilterRulesForSorted(this.dataSource.dataConfig?.filterRules);
@@ -2131,6 +2133,13 @@ export class ListTable extends BaseTable implements ListTableAPI {
       sortRecords(this);
     }
 
+    // Reapplying filters creates new aggregators and populates their values in processRecords.
+    const rebuilt = previousAggregators !== this.dataSource.fieldAggregators;
+    const recalculate = (aggregator: Aggregator) => {
+      if (!rebuilt || !(aggregator instanceof CustomAggregator)) {
+        aggregator?.recalculate?.();
+      }
+    };
     const traverseColumns = (columns: ColumnsDefine) => {
       for (let i = 0; i < (columns?.length ?? 0); i++) {
         const column: any = columns[i];
@@ -2138,10 +2147,10 @@ export class ListTable extends BaseTable implements ListTableAPI {
         if (aggregators) {
           if (Array.isArray(aggregators)) {
             for (let j = 0; j < aggregators.length; j++) {
-              aggregators[j]?.recalculate?.();
+              recalculate(aggregators[j]);
             }
           } else {
-            aggregators?.recalculate?.();
+            recalculate(aggregators);
           }
         }
         if (column?.columns) {

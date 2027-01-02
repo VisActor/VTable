@@ -217,6 +217,7 @@ export class CustomAggregator extends Aggregator {
   aggregationFun?: Function;
   values: (string | number)[] = [];
   fieldValue?: any;
+  private recordIndices?: Map<any, number>;
   constructor(config: { key: string; field: string; formatFun?: any; isRecord?: boolean; aggregationFun?: Function }) {
     super(config);
     this.aggregationFun = config.aggregationFun;
@@ -240,6 +241,7 @@ export class CustomAggregator extends Aggregator {
         if (record.isAggregator) {
           this.records.push(...record.records);
         } else {
+          this.recordIndices?.set(record, this.records.length);
           this.records.push(record);
         }
       }
@@ -255,6 +257,7 @@ export class CustomAggregator extends Aggregator {
   }
   updateRecord(oldRecord: any, newRecord: any): void {
     if (oldRecord && newRecord) {
+      this.recordIndices = undefined;
       if (this.isRecord && this.records) {
         this.records = this.records.map(item => {
           if (item === oldRecord) {
@@ -279,6 +282,7 @@ export class CustomAggregator extends Aggregator {
   }
   deleteRecord(record: any): void {
     if (record) {
+      this.recordIndices = undefined;
       if (this.isRecord && this.records) {
         this.records = this.records.filter(item => item !== record);
       }
@@ -298,12 +302,25 @@ export class CustomAggregator extends Aggregator {
     return this.changedValue ?? this.fieldValue;
   }
   reset() {
+    this.recordIndices = undefined;
+    this.values = [];
     this.records = [];
     this.children = [];
     this.changedValue = undefined;
     this.fieldValue = undefined;
   }
-  recalculate(recordIndex?: number, editedRecord?: any) {
+  private retainedIndex(record: any, index: number) {
+    if (this.records[index] === record) {
+      return index;
+    }
+    // Only build an index if filtering or insertion changed the order of the retained rows.
+    if (!this.recordIndices) {
+      this.recordIndices = new Map();
+      this.records.forEach((row, i) => this.recordIndices.set(row, i));
+    }
+    return this.recordIndices.get(record);
+  }
+  recalculate(edits?: ReadonlyMap<number, any>) {
     if (this.recalculateFromChildren && this.children?.length && this.field) {
       this.values = [];
       this.records = [];
@@ -322,15 +339,18 @@ export class CustomAggregator extends Aggregator {
         }
       });
     } else if (this.isRecord && !this.children?.length && this.field) {
-      // Inserts and skipped rows can leave the retained records in a different order.
-      let index = -1;
-      if (editedRecord && typeof recordIndex === 'number') {
-        index = this.records[recordIndex] === editedRecord ? recordIndex : this.records.indexOf(editedRecord);
-      }
-      if (index >= 0 && this.values.length === this.records.length) {
-        this.values[index] = editedRecord[this.field];
+      if (edits && this.values.length === this.records.length) {
+        edits.forEach((record, index) => {
+          const retained = this.retainedIndex(record, index);
+          if (retained !== undefined) {
+            this.values[retained] = record[this.field];
+          }
+        });
       } else {
-        this.values = this.records.map(record => record[this.field]);
+        this.values.length = this.records.length;
+        for (let i = 0; i < this.records.length; i++) {
+          this.values[i] = this.records[i][this.field];
+        }
       }
     }
     this.fieldValue = undefined;

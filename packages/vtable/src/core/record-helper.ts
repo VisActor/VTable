@@ -79,12 +79,21 @@ function areTargetCellSnapshotsCurrent(table: ListTable, snapshots: ChangeCellTa
   return true;
 }
 
-type EditedRecord = { index: number; record: any };
+function addEditedRecord(edits: Map<number, any>, table: ListTable, index: number | number[] | undefined) {
+  if (typeof index === 'number') {
+    const record = table.dataSource.records?.[index];
+    if (record) {
+      return edits.set(index, record);
+    }
+  }
+  // A tree path or an unavailable record requires a full refresh.
+  return undefined;
+}
 
-function recalculateAggregators(aggregators: Aggregator | Aggregator[], edit?: EditedRecord) {
+function recalculateAggregators(aggregators: Aggregator | Aggregator[], edits?: ReadonlyMap<number, any>) {
   for (const aggregator of Array.isArray(aggregators) ? aggregators : [aggregators]) {
-    if (edit && aggregator instanceof CustomAggregator) {
-      aggregator.recalculate(edit.index, edit.record);
+    if (edits && aggregator instanceof CustomAggregator) {
+      aggregator.recalculate(edits);
     } else {
       aggregator.recalculate();
     }
@@ -136,11 +145,7 @@ export function listTableChangeCellValue(
     //改变单元格的值后 聚合值做重新计算
     const aggregators = table.internalProps.layoutMap.getAggregatorsByCell(col, row);
     if (aggregators) {
-      const edit =
-        typeof recordIndex === 'number'
-          ? { index: recordIndex, record: table.dataSource.records?.[recordIndex] }
-          : undefined;
-      recalculateAggregators(aggregators, edit);
+      recalculateAggregators(aggregators, addEditedRecord(new Map(), table, recordIndex));
       const aggregatorCells = table.internalProps.layoutMap.getAggregatorCellAddress(
         range.start.col,
         range.start.row,
@@ -226,7 +231,10 @@ export async function listTableChangeCellValues(
   shouldCancel?: () => boolean
 ): Promise<boolean[][]> {
   const changedCellResults: boolean[][] = [];
-  let singleEdit: EditedRecord | undefined;
+  // Collect each row once, even when a paste spans several columns or events are disabled.
+  let edits = table.dataSource.fieldAggregators?.some(agg => agg instanceof CustomAggregator)
+    ? new Map<number, any>()
+    : undefined;
   let pasteColEnd = startCol;
   let pasteRowEnd = startRow;
   // const rowCount = values.length;
@@ -379,9 +387,8 @@ export async function listTableChangeCellValues(
           if (isPromise(changeResult)) {
             await changeResult;
           }
-          // The editor also submits a single cell as a 1x1 range.
-          if (values.length === 1 && rowValues.length === 1 && typeof recordIndex === 'number') {
-            singleEdit = { index: recordIndex, record: table.dataSource.records?.[recordIndex] };
+          if (edits) {
+            edits = addEditedRecord(edits, table, recordIndex);
           }
         }
         const changedValue = table.getCellOriginValue(startCol + j, startRow + i);
@@ -421,7 +428,7 @@ export async function listTableChangeCellValues(
   );
 
   if (aggregators) {
-    recalculateAggregators(aggregators, singleEdit);
+    recalculateAggregators(aggregators, edits);
 
     if (cellUpdateType === 'normal') {
       const aggregatorCells = table.internalProps.layoutMap.getAggregatorCellAddress(

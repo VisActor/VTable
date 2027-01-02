@@ -1,3 +1,4 @@
+import { DataSource } from '../../src/data/DataSource';
 import {
   Aggregator,
   RecordAggregator,
@@ -440,10 +441,10 @@ describe('Aggregation Tests', () => {
       readPrice.mockClear();
 
       edited.price = 0;
-      agg.recalculate(1, edited);
+      agg.recalculate(new Map([[1, edited]]));
       expect(agg.formatValue()).toBe('$10');
       edited.price = 12;
-      agg.recalculate(1, edited);
+      agg.recalculate(new Map([[1, edited]]));
       expect(agg.formatValue()).toBe('$22');
       expect(readPrice).not.toHaveBeenCalled();
       expect(agg.values).toBe(values);
@@ -462,7 +463,7 @@ describe('Aggregation Tests', () => {
       const values = agg.values;
       // Inserting at the start of the data source still appends to the aggregator.
       inserted.price = 2;
-      agg.recalculate(0, inserted);
+      agg.recalculate(new Map([[0, inserted]]));
       expect(agg.values).toBe(values);
       expect(agg.values).toEqual([10, 2]);
       expect(agg.value()).toBe(12);
@@ -471,6 +472,48 @@ describe('Aggregation Tests', () => {
       inserted.price = 4;
       agg.recalculate();
       expect(agg.value()).toBe(7);
+    });
+
+    test('CustomAggregator refreshes only edited rows after filtering and reordering', () => {
+      const readPrice = jest.fn(() => 5);
+      const untouched = {
+        get price() {
+          return readPrice();
+        }
+      };
+      const records = [{ price: 10 }, { price: 90, hidden: true }, untouched, { price: 20 }];
+      const aggregation = {
+        aggregationType: AggregationType.CUSTOM as const,
+        aggregationFun: (values: number[]) => values.reduce((sum, value) => sum + value, 0)
+      };
+      const source = new DataSource({ records }, { addRecordRule: 'Object' }, undefined, [
+        { field: 'price', aggregation }
+      ]);
+      source.updateFilterRules([{ filterFunc: row => !row.hidden }], rows => rows.reverse());
+      const agg = source.fieldAggregators[0] as CustomAggregator;
+      const values = agg.values;
+      expect(agg.value()).toBe(35);
+      readPrice.mockClear();
+
+      source.changeFieldValue(7, 0, 'price');
+      source.changeFieldValue(0, 2, 'price');
+      agg.recalculate(
+        new Map([
+          [0, source.records[0]],
+          [2, source.records[2]]
+        ])
+      );
+      expect(agg.values).toBe(values);
+      expect(agg.values).toEqual([0, 5, 7]);
+      expect(agg.value()).toBe(12);
+      expect(readPrice).not.toHaveBeenCalled();
+
+      agg.deleteRecord(records[0]);
+      source.changeFieldValue(9, 0, 'price');
+      agg.recalculate(new Map([[0, source.records[0]]]));
+      expect(agg.values).toEqual([5, 9]);
+      expect(agg.value()).toBe(14);
+      source.release();
     });
 
     test('CustomAggregator preserves values when records are not retained', () => {
